@@ -1,0 +1,4 @@
+fastapi>=0.109.2
+uvicorn[standard]>=0.27.1
+# tensorflow>=2.15.0 # Un-comment when adding models
+# torch>=2.2.0      # Un-comment when adding models

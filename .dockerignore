@@ -1,0 +1,13 @@
+# Used when building services/panchang-service/Dockerfile with the project root as context.
+apps
+data_pipeline/output
+data_pipeline/astro.db
+scratch
+.claude
+.git
+**/.git
+**/__pycache__
+**/*.pyc
+**/node_modules
+**/.next
+**/.expo

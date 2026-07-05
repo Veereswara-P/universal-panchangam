@@ -1,0 +1,14 @@
+# Invoked from the PROJECT ROOT (context must include Docs/Data), e.g.:
+#   gcloud builds submit --config=services/panchang-service/cloudbuild.yaml \
+#     --substitutions=_IMAGE=REGION-docker.pkg.dev/PROJECT/REPO/panchang-service:latest .
+steps:
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - build
+      - -f
+      - services/panchang-service/Dockerfile
+      - -t
+      - "$_IMAGE"
+      - .
+images:
+  - "$_IMAGE"

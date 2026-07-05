@@ -1,0 +1,40 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "panchang-service",
+      "cwd": "services/panchang-service",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"],
+      "port": 8000
+    },
+    {
+      "name": "ai-service",
+      "cwd": "services/ai-service",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8001", "--reload"],
+      "port": 8001
+    },
+    {
+      "name": "gateway",
+      "cwd": "services/gateway",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["index.js"],
+      "port": 5000
+    },
+    {
+      "name": "web-client",
+      "cwd": "apps/web-client",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev"],
+      "port": 3000
+    },
+    {
+      "name": "universal-client",
+      "cwd": "apps/universal-client",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["start"],
+      "port": 8081
+    }
+  ]
+}

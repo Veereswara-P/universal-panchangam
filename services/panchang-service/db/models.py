@@ -1,0 +1,79 @@
+from sqlalchemy import Column, Integer, Float, String, Date, JSON
+from sqlalchemy.orm import declarative_base
+
+Base = declarative_base()
+
+class PosRecord(Base):
+    __tablename__ = 'pos_ephemeris'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    pno = Column(Integer, index=True)
+    julian_date = Column(Float, index=True)
+    date = Column(Date, index=True)
+    ra_decimal_hours = Column(Float)
+    dec_decimal_degrees = Column(Float)
+    distance_au = Column(Float)
+    horizontal_parallax = Column(Float)
+    semi_diameter = Column(Float)
+    transit_time = Column(String(50))
+
+class TnyRecord(Base):
+    __tablename__ = 'tny_events'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    julian_date = Column(Float, index=True)
+    date_str = Column(String(50), index=True)
+    tithis = Column(JSON)
+    nakshatras = Column(JSON)
+    yogas = Column(JSON)
+
+class TnyMoonRasiRecord(Base):
+    """Moon-rāśi ingress events parsed from the TNY files (MOONS RASI TRANSITS).
+    A row's rasi_no is the rāśi the Moon *enters* on that JD; days with no
+    ingress carry rasi_no = NULL."""
+    __tablename__ = 'tny_moon_rasi_events'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    julian_date = Column(Float, index=True)
+    date_str = Column(String(50), index=True)
+    rasi_no = Column(Integer, nullable=True)
+    h = Column(Integer, nullable=True)
+    m = Column(Float, nullable=True)
+
+class MoonrsCentralRecord(Base):
+    __tablename__ = 'moonrs_central'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    date = Column(Date, index=True)
+    rise_mins = Column(Integer)
+    set_mins = Column(Integer)
+
+class GlonptRecord(Base):
+    __tablename__ = 'glonpt'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    pno = Column(Integer, index=True)
+    julian_date = Column(Float, index=True)
+    date = Column(Date, index=True)
+    apparent_longitude_deg = Column(Float)
+    latitude_deg = Column(Float)
+    raw_data = Column(JSON)
+
+class StRecord(Base):
+    __tablename__ = 'sidereal_time'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    date = Column(Date, index=True)
+    val1_hms = Column(JSON)
+    delta = Column(Float)
+    val2_hms = Column(JSON)
+
+class PnmDailyMatrix(Base):
+    __tablename__ = 'pnm_daily_matrices'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    julian_date = Column(Float, index=True)
+    matrix_1 = Column(JSON)
+    matrix_2 = Column(JSON)
+
+class AysmRecord(Base):
+    __tablename__ = 'aysm_coordinates'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    julian_date = Column(Float, index=True)
+    date = Column(Date, index=True)
+    coord_1_deg = Column(Float)
+    coord_2_deg = Column(Float)
+    coord_3_deg = Column(Float)

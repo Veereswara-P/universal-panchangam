@@ -1,0 +1,38 @@
+# ── Node / frontend deps & build ──
+node_modules/
+.next/
+dist/
+build/
+out/
+*.tsbuildinfo
+
+# ── Python ──
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ── Generated data artifacts (regenerable via data_pipeline/run_all_parsers.py) ──
+*.db
+*.sqlite
+*.sqlite3
+data_pipeline/output/
+
+# ── Secrets / environment ──
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ── Local tooling / editor / OS ──
+.claude/settings.local.json
+scratch/
+.DS_Store
+Thumbs.db
+*.log
