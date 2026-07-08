@@ -197,6 +197,11 @@ def get_kali_year(shaka_year: int) -> int:
 
 
 def get_hijri_year(julian_date: float) -> int:
+    # The ephemeris store keeps a reduced/Modified Julian Date (JD − 2400000.5,
+    # ~61499 for 2027), but the conversion below needs a FULL JD. Without this a
+    # reduced JD yields a nonsense year (e.g. −5324). Normalise either form to full JD.
+    if julian_date < 1_000_000:
+        julian_date += 2400000.5
     jd = int(julian_date + 0.5)
     l  = jd - 1948440 + 10632
     n  = (l - 1) // 10631

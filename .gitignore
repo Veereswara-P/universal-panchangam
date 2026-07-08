@@ -36,3 +36,7 @@ scratch/
 .DS_Store
 Thumbs.db
 *.log
+
+# Office lock files
+~$*
+.~lock*

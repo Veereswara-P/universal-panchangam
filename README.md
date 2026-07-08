@@ -58,6 +58,12 @@ npm run dev
 - `GET /api/v1/ephemeris/{YYYY-MM-DD}` - Returns raw planetary positions for the date.
 - `GET /api/v1/daily-panchang/{YYYY-MM-DD}` - Returns the fully computed Five Limbs (Tithi, Vara, Nakshatra, Yoga, Karana), Durmuhurtham, Varjyam, Amrita Kalam, and Solar/Lunar timings.
 
+## Deploying to GCP
+
+Frontend (Cloud Run), backend (Cloud Run), and database (Cloud SQL for PostgreSQL) all
+deploy via scripts in [`deploy/gcp/`](deploy/gcp/README.md) — see that README for
+prerequisites and a one-command (`deploy-all.sh`) first-time deploy.
+
 ## Additional Documentation
 
 Please refer to the `docs/` folder for deeper architectural and product insights:

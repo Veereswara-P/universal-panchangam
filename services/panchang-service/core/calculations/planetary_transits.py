@@ -233,6 +233,70 @@ def _pada_crossings_nirayana_interval(
     return out
 
 
+def _moon_crossings(
+    moon_nir_today: float,
+    moon_nir_tomorrow: float,
+    target_date: date,
+    ay_used: float,
+) -> list[dict[str, Any]]:
+    """Chandra nakṣatra/pāda crossings for the day. GLONPT carries no Moon, so — like the
+    sunrise position — this derives them from the 97AYSM Moon NIRĀYAṆA longitude at 00:00 UT
+    (today→tomorrow): interpolate linearly and time each pāda / nakṣatra boundary crossed.
+    The Moon is always direct. Sāyana = nirāyaṇa + ayanāṁśa. Times are UT-tabulated, so the
+    crossing fraction is offset to local mean IST (UT + 5:30) to match the vedic-day window."""
+    t0 = moon_nir_today % 360.0
+    diff = (moon_nir_tomorrow - moon_nir_today) % 360.0  # forward motion (~13°/day), wrap-safe
+    if diff <= 0:
+        return []
+    base = datetime.combine(target_date, time(0, 0))
+    out: list[dict[str, Any]] = []
+    first = int(math.floor(t0 / _PADA_SIZE)) + 1
+    last = int(math.floor((t0 + diff) / _PADA_SIZE))
+    for idx in range(first, last + 1):
+        boundary = idx * _PADA_SIZE
+        fraction = (boundary - t0) / diff
+        if not (0.0 <= fraction <= 1.0):
+            continue
+        nir_lon = boundary % 360.0
+        say_lon = (nir_lon + ay_used) % 360.0
+        # probe just past the boundary (Moon is direct) → the nakṣatra/pāda being ENTERED
+        d_nir = decompose_ecliptic(nir_lon + 0.001)
+        d_say = decompose_ecliptic(say_lon + 0.001)
+        is_nak = (idx % 4) == 0
+        if is_nak:
+            kind = "nakshatra"
+            summary = f"Chandra enters {d_nir['nakshatra']} (Pada {d_nir['pada']})"
+        else:
+            kind = "pada"
+            summary = f"Chandra → {d_nir['nakshatra']} Pada {d_nir['pada']}"
+        ev_dt = base + timedelta(hours=5.5 + fraction * 24.0)
+        out.append(
+            {
+                "planet": "Chandra",
+                "retrograde": False,
+                "kind": kind,
+                "event_dt": ev_dt,
+                "calendar_date": ev_dt.date().isoformat(),
+                "time": ev_dt.strftime("%H:%M"),
+                "nakshatra": d_nir["nakshatra"],
+                "pada": d_nir["pada"],
+                "summary": summary,
+                "ayanamsa_deg": round(ay_used, 6),
+                "sayana_dms": decimal_deg_to_dms(say_lon),
+                "sayana_rashi": d_say["rashi"],
+                "sayana_nakshatra": d_say["nakshatra"],
+                "sayana_pada": d_say["pada"],
+                "sayana_deg": round(say_lon, 4),
+                "nirayana_dms": decimal_deg_to_dms(nir_lon),
+                "nirayana_rashi": d_nir["rashi"],
+                "nirayana_nakshatra": d_nir["nakshatra"],
+                "nirayana_pada": d_nir["pada"],
+                "nirayana_deg": round(nir_lon, 4),
+            }
+        )
+    return out
+
+
 def _sorted_dates_for_pno(glonpt_rows: list[Any], pno: int) -> list[Any]:
     return sorted({r.date for r in glonpt_rows if r.pno == pno})
 
@@ -416,6 +480,10 @@ def compute_all_transits(
                         ay_used,
                     )
                 )
+
+    # Chandra crossings (not in GLONPT) — derived from the 97AYSM Moon nirāyaṇa longitude.
+    if moon_nir_today is not None and moon_nir_tomorrow is not None:
+        raw_events.extend(_moon_crossings(moon_nir_today, moon_nir_tomorrow, td, ay_used))
 
     events = [e for e in raw_events if vedic_start <= e["event_dt"] < vedic_end]
 

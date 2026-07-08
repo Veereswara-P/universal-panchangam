@@ -14,6 +14,7 @@ import os
 from sqlalchemy import select, or_
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from sqlalchemy.orm import sessionmaker
+from pydantic import BaseModel
 
 # App Initialization
 app = FastAPI(
@@ -123,6 +124,7 @@ async def health_check():
     }
 
 from db.models import (
+    Base,
     PosRecord,
     TnyRecord,
     TnyMoonRasiRecord,
@@ -130,6 +132,7 @@ from db.models import (
     GlonptRecord,
     MoonrsCentralRecord,
     StRecord,
+    PataVerdict,
 )
 from datetime import datetime, timedelta, date
 import asyncio
@@ -154,7 +157,8 @@ from core.pata_engine import get_pata_events, get_pata_series
 
 # Pāta Events API Route (Vyatīpāta / Vaidhṛti / Sāmānya — from Sun & Moon declination)
 @app.get("/api/v1/patas")
-async def get_patas(interp: str = "cubic", dt: int = 1):
+async def get_patas(interp: str = "cubic", dt: int = 1, bimba: int = 0,
+                    topo: int = 0, lat: Optional[float] = None, lon: Optional[float] = None):
     """
     Return all detected Pāta events across the bundled declination dataset.
     Each event carries its classification (Vyatīpāta / Vaidhṛti / Sāmānya) and
@@ -162,20 +166,69 @@ async def get_patas(interp: str = "cubic", dt: int = 1):
 
     interp: "cubic" (smooth Catmull-Rom, default, ~1 min accurate) or "linear".
     dt: 1 (default) applies ΔT (Moon TT→UT); 0 treats TT and UT as identical.
+    bimba: 0 (default) fixed 32' contact tolerance; 1 uses the day's true
+           Sun+Moon disc sizes (JPL Horizons angular diameters).
+    topo: 0 (default) geocentric; 1 topocentric — diurnal parallax applied for the
+          observer at lat/lon (defaults to the server's configured location).
     """
     try:
-        return get_pata_events(interp=interp, apply_dt=bool(dt))
+        return get_pata_events(interp=interp, apply_dt=bool(dt), true_bimba=bool(bimba),
+                               topo=bool(topo),
+                               obs_lat=lat if lat is not None else SUNRISE_LAT_DEG,
+                               obs_lon=lon if lon is not None else SUNRISE_LON_DEG)
     except FileNotFoundError:
         raise HTTPException(status_code=503, detail="Pāta declination dataset not available on server.")
 
 
 @app.get("/api/v1/patas/series")
-async def get_patas_series(interp: str = "cubic", dt: int = 1):
+async def get_patas_series(interp: str = "cubic", dt: int = 1, bimba: int = 0,
+                           topo: int = 0, lat: Optional[float] = None, lon: Optional[float] = None):
     """Raw daily + hourly declination series (for the Author review view)."""
     try:
-        return get_pata_series(interp=interp, apply_dt=bool(dt))
+        return get_pata_series(interp=interp, apply_dt=bool(dt), true_bimba=bool(bimba),
+                               topo=bool(topo),
+                               obs_lat=lat if lat is not None else SUNRISE_LAT_DEG,
+                               obs_lon=lon if lon is not None else SUNRISE_LON_DEG)
     except FileNotFoundError:
         raise HTTPException(status_code=503, detail="Pāta declination dataset not available on server.")
+
+
+# Pāta Author-review verdicts (persisted authorial sign-off; index = engine's 1-based event no.)
+@app.on_event("startup")
+async def _ensure_pata_verdicts_table():
+    """Create the app-managed pata_verdicts table if missing (only that table — the
+    read-only ephemeris tables are left untouched). Guarded so a DB that is not yet
+    reachable at startup doesn't crash the app; the endpoints surface it on use."""
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=[PataVerdict.__table__]))
+    except Exception:
+        pass
+
+
+class PataVerdictIn(BaseModel):
+    status: str = ""
+    note: str = ""
+
+
+@app.get("/api/v1/patas/verify")
+async def get_pata_verdicts(db: AsyncSession = Depends(get_db)):
+    """All author verdicts as {index: {status, note}} — consumed by the Author-review view."""
+    rows = (await db.execute(select(PataVerdict))).scalars().all()
+    return {str(r.event_index): {"status": r.status or "", "note": r.note or ""} for r in rows}
+
+
+@app.put("/api/v1/patas/verify/{index}")
+async def put_pata_verdict(index: int, body: PataVerdictIn, db: AsyncSession = Depends(get_db)):
+    """Upsert one event's verdict (status + note)."""
+    row = await db.get(PataVerdict, index)
+    if row is None:
+        db.add(PataVerdict(event_index=index, status=body.status, note=body.note))
+    else:
+        row.status = body.status
+        row.note = body.note
+    await db.commit()
+    return {"ok": True, "index": index}
 
 # Ephemeris API Route
 @app.get("/api/v1/ephemeris/{date_str}")

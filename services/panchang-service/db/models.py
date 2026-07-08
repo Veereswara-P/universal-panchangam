@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, Float, String, Date, JSON
+from sqlalchemy import Column, Integer, Float, String, Date, JSON, Text, DateTime, func
 from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
@@ -77,3 +77,14 @@ class AysmRecord(Base):
     coord_1_deg = Column(Float)
     coord_2_deg = Column(Float)
     coord_3_deg = Column(Float)
+
+
+class PataVerdict(Base):
+    """Author-review sign-off for a pāta event (event_index is the engine's 1-based
+    event number). One row per event, upserted from the web client's Author-review
+    view. App-written, unlike the read-only ephemeris tables above."""
+    __tablename__ = 'pata_verdicts'
+    event_index = Column(Integer, primary_key=True)
+    status = Column(String(16), default="")   # "verified" | "flag" | ""
+    note = Column(Text, default="")
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

@@ -85,7 +85,7 @@ cats["masa"] = cat(MASA, MASA_TE, ident(MASA), ident(MASA))
 cats["ayana"] = cat(AYANA, AYANA_TE, ident(AYANA), AYANA_EN)
 cats["ritu"] = cat(RITU, RITU_TE, ident(RITU), RITU_EN)
 cats["paksha"] = cat(PAKSHA_FULL, PAKSHA_FULL_TE, ident(PAKSHA_FULL), PAKSHA_FULL_EN)
-cats["flag"] = cat(["Parva","Mahapata"], ["పర్వ","మహాపాతం"], ["Parva","Mahapata"], ["Parva","Mahapata"])
+cats["flag"] = cat(["Parva","Mahapata"], ["పర్వ","మహాపాత"], ["Parva","Mahapata"], ["Parva","Mahapata"])
 
 # samvatsara + place: keep existing te values; te-en/en = identity of te.json keys.
 # (te.json already has these; romanized/en fall back to the English key.)
