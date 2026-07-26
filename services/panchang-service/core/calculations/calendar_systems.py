@@ -15,7 +15,7 @@ National Calendar helpers remain in get_shaka_date() for reference / fallbacks.
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, timedelta
 
 # ── Samvatsara (60-year cycle; changes at Ugādhi / traditional Śaka year) ──
 
@@ -192,6 +192,187 @@ def amanta_month_index_from_tithi_chain(
     return month_idx
 
 
+def amanta_month_index_from_aysm(
+    ugadi_date: date,
+    target_date: date,
+    moon_sun_diff_by_date: dict[date, float],
+) -> int | None:
+    """
+    Amanta lunar month index 0=Chaitra ... 11=Phalguna, counting Amavasya->Pratipada
+    (Tithi 30 -> 1) transitions from Ugadhi through target_date using the AYSM
+    Moon-Sun angular difference directly — moon_sun_diff_by_date[d] is (Moon -
+    Sun) nirayana longitude in degrees, mod 360, at day d's 00:00 UT sample.
+
+    Preferred over amanta_month_index_from_tithi_chain(), which counts through
+    the TNY tithi-ending table instead: that table has real gaps (~16 dates
+    across 2027-2028 return an empty tithis list — a Tithi spanning the whole
+    day with no ending event recorded that date), and a Tithi 30->1 transition
+    landing on one of those gap days makes the TNY-based counter silently fail
+    to increment — permanently under-counting every month for the rest of the
+    Saka year. AYSM has no such gaps (verified: zero missing dates across its
+    full coverage), so deriving the daily Tithi number from it directly
+    sidesteps the problem entirely.
+
+    ugadi_date is resolved sunrise-precisely (resolve_ugadi_from_window,
+    ugadi_resolve.py), while this function samples tithi at 00:00 UT — so the
+    very transition ugadi_date represents can resurface as a raw-scan hit on
+    ugadi_date+1 (verified against real 2028 data: Ugadi=2028-03-26 by sunrise
+    tithi, but the 00:00 UT sample is still tithi=30 that date and only reads
+    tithi=1 the next day). Without skipping it, that resurfacing was
+    double-counted as a second transition one day into Chaitra, mislabeling
+    the whole first lunar month as Vaishakha.
+
+    target_date before ugadi_date (e.g. the outgoing Phalguna Krishna Paksha
+    tail-end, just before Ugadi) is handled by counting backwards: AYSM data
+    starts right around each year's Ugadi (no prior-year anchor to count
+    forward from), so those dates can't reach an earlier Ugadi at all. Since
+    ugadi_date IS by definition the one true Amavasya->Pratipada boundary
+    right after target_date, it's counted directly (not re-discovered via the
+    same-lagged raw scan the forward branch has to guard against above) —
+    only additional, EARLIER boundaries between target_date and ugadi_date
+    push the index back further.
+    """
+    if ugadi_date not in moon_sun_diff_by_date:
+        return None
+    if target_date < ugadi_date:
+        if target_date not in moon_sun_diff_by_date:
+            return None
+        transitions = 1  # the Ugadi boundary itself, known precisely -- not re-scanned
+        prev_tithi = int(moon_sun_diff_by_date[target_date] // 12.0) + 1
+        d = target_date + timedelta(days=1)
+        while d < ugadi_date:
+            diff = moon_sun_diff_by_date.get(d)
+            if diff is not None:
+                tithi_no = int(diff // 12.0) + 1
+                if tithi_no < prev_tithi:
+                    transitions += 1
+                prev_tithi = tithi_no
+            d += timedelta(days=1)
+        return (-transitions) % 12
+    prev_tithi: int | None = None
+    month_idx = 0
+    d = ugadi_date
+    while d <= target_date:
+        diff = moon_sun_diff_by_date.get(d)
+        if diff is not None:
+            tithi_no = int(diff // 12.0) + 1
+            if prev_tithi is not None and tithi_no < prev_tithi and d > ugadi_date + timedelta(days=1):
+                month_idx += 1
+            prev_tithi = tithi_no
+        d += timedelta(days=1)
+    return month_idx
+
+
+def amanta_masa_with_adhika_kshaya(
+    ugadi_date: date,
+    target_date: date,
+    moon_sun_diff_by_date: dict[date, float],
+    sun_nirayana_by_date: dict[date, float],
+) -> tuple[int, bool, bool] | None:
+    """
+    Amanta lunar month for target_date, as (masa_idx, is_adhika, is_kshaya), aware
+    of Adhika Masa (extra month) and Kshaya Masa (lost month).
+
+    Rule (traditional): count Sankranti (Sun Nirayana Rasi-entry) events strictly
+    within each Amavasya->Amavasya interval, starting from Ugadi's own interval:
+      - 1 Sankranti  -> normal month, named after the Rasi entered.
+      - 0 Sankranti  -> Adhika Masa: the Sun sits in one Rasi for the whole
+        interval (no transit), so this lunar month has no Sankranti of its own.
+        By convention it takes the name of the FOLLOWING (normal) month it
+        precedes, marked adhika -- e.g. an extra month before Shravana is
+        "Adhika Shravana", followed by the regular ("nija") Shravana.
+      - >=2 Sankranti -> Kshaya Masa: two Rasi entries land inside one lunar
+        month (the Moon completes a full cycle faster than the Sun crosses one
+        Rasi), so one solar-linked month name is skipped entirely. Named after
+        the LATER Rasi entered; the skipped name never appears that year.
+        Kshaya Masa is astronomically rare (multiple decades apart) and always
+        occurs close to an Adhika Masa; not verifiable against this project's
+        2027-2028 data (confirmed: every interval in range has exactly 1
+        Sankranti) -- implemented from the rule definition, not from an
+        observed case.
+
+    Returns None if the data doesn't cover ugadi_date, or target_date falls in
+    the last (possibly still-open) interval with no further data to confirm
+    where it ends.
+    """
+    if ugadi_date not in moon_sun_diff_by_date or ugadi_date not in sun_nirayana_by_date:
+        return None
+
+    all_dates = sorted(d for d in moon_sun_diff_by_date if d >= ugadi_date)
+    if not all_dates:
+        return None
+    last_available = all_dates[-1]
+
+    # 1. Amavasya->Pratipada (tithi 30 -> 1) transition dates from Ugadi onward.
+    # ugadi_date itself is already seeded as the first boundary below. It is
+    # resolved sunrise-precisely (resolve_ugadi_from_window, ugadi_resolve.py),
+    # while this scan samples tithi at UT midnight -- so the SAME transition
+    # can resurface as a raw-scan hit on ugadi_date+1 (verified against real
+    # 2028 data: Ugadi=2028-03-26 sunrise-tithi=1, but the 00:00 UT sample is
+    # still tithi=30 that date and only reads tithi=1 the next day). Without
+    # skipping it, that resurfacing was double-counted as a second, spurious
+    # boundary one day after Ugadi, making Ugadi's own month a bogus
+    # zero-Sankranti "Adhika Chaitra" every single year.
+    amavasya_starts: list[date] = [ugadi_date]
+    prev_tithi: int | None = None
+    for d in all_dates:
+        tithi_no = int(moon_sun_diff_by_date[d] // 12.0) + 1
+        if prev_tithi is not None and tithi_no < prev_tithi and d > ugadi_date + timedelta(days=1):
+            amavasya_starts.append(d)
+        prev_tithi = tithi_no
+
+    # 2. Sankranti (Sun Nirayana Rasi-entry) dates over the same range.
+    sankranti_dates: list[date] = []
+    prev_rasi: int | None = None
+    for d in all_dates:
+        rasi = int(sun_nirayana_by_date[d] // 30.0) % 12
+        if prev_rasi is not None and rasi != prev_rasi:
+            sankranti_dates.append(d)
+        prev_rasi = rasi
+
+    # 3. Walk the intervals, accumulating Sankranti count -> raw masa index.
+    intervals: list[tuple[date, date, int, int]] = []  # (start, end, count, running_total)
+    running_total = 0
+    for i in range(len(amavasya_starts)):
+        start = amavasya_starts[i]
+        end = amavasya_starts[i + 1] if i + 1 < len(amavasya_starts) else last_available + timedelta(days=1)
+        count = sum(1 for s in sankranti_dates if start <= s < end)
+        running_total += count
+        intervals.append((start, end, count, running_total))
+
+    # target_date must fall inside a CLOSED interval (end confirmed by data) to
+    # safely resolve an adjacent Adhika lookahead; the final still-open interval
+    # can't be trusted for Adhika detection since a later Sankranti may yet occur.
+    target_i = None
+    for i, (start, end, _count, _rt) in enumerate(intervals):
+        if start <= target_date < end:
+            target_i = i
+            break
+    if target_i is None:
+        return None
+    if intervals[target_i][1] > last_available and amavasya_starts[-1] == intervals[target_i][0]:
+        # target_date's interval is still open (no confirmed next Amavasya yet)
+        if target_i == len(amavasya_starts) - 1 and intervals[-1][1] == last_available + timedelta(days=1):
+            return None
+
+    # 4. Resolve names: count==0 (adhika) borrows the name of the next interval
+    #    that actually advances the index (recursion handles back-to-back opens,
+    #    though in practice at most one Adhika interval occurs between normals).
+    def resolve_name(i: int) -> tuple[int, bool, bool] | None:
+        if i >= len(intervals):
+            return None
+        start, end, count, running_total = intervals[i]
+        if count == 0:
+            nxt = resolve_name(i + 1)
+            if nxt is None:
+                return None
+            return (nxt[0], True, False)
+        is_kshaya = count >= 2
+        return ((running_total - 1) % 12, False, is_kshaya)
+
+    return resolve_name(target_i)
+
+
 def get_kali_year(shaka_year: int) -> int:
     return shaka_year + 3179
 
@@ -227,30 +408,72 @@ def get_all_calendar_info(
     tny_chain: list[dict] | None = None,
     ugadi_date: date | None = None,
     ugadi_note: str | None = None,
+    moon_sun_diff_by_date: dict[date, float] | None = None,
+    sun_nirayana_by_date: dict[date, float] | None = None,
 ) -> dict:
     """
     Calendar fields for API: traditional Ugādhi Śaka + amānta lunar month when TNY chain
     is provided; otherwise national Śaka and solar māsa only (degraded).
+
+    moon_sun_diff_by_date (optional): AYSM Moon-Sun angular difference per date —
+    when given, the amānta month index is derived from it (amanta_month_index_from_aysm,
+    gap-free) instead of the TNY tithi-ending chain (amanta_month_index_from_tithi_chain,
+    which silently under-counts if a month transition lands on one of TNY's ~16 gap
+    dates — see that function's docstring). Passing this is strongly recommended;
+    tny_chain remains the fallback for callers that can't supply AYSM data.
+
+    sun_nirayana_by_date (optional): AYSM Sun Nirayana longitude per date — when
+    given alongside moon_sun_diff_by_date, the Adhika/Kshaya-aware resolver
+    (amanta_masa_with_adhika_kshaya) is used instead of the plain counter, so an
+    Adhika Masa is named after and marked adjacent to the month it precedes, and
+    a Kshaya Masa is flagged. Falls back to amanta_month_index_from_aysm if it
+    can't resolve (e.g. target_date sits in the still-open trailing interval).
     """
     national = get_shaka_date(gregorian_date)
-    sun_nirayana = (sun_tropical_longitude - AYANAMSA) % 360.0
+    # Despite the parameter name, callers actually pass AysmRecord.coord_3_deg,
+    # which is already Nirayana (verified: sits at ~335 deg at the tropical
+    # equinox, crosses 0 exactly at Mesha Sankranti) — no further ayanamsha
+    # subtraction. Subtracting it again here shifted saura_masa ~24 days late,
+    # the same bug found and fixed in ugadi_resolve.py's _sun_in_mesha /
+    # _sun_nirayana_at_sunrise.
+    sun_nirayana = sun_tropical_longitude % 360.0
     saura_masa = get_masa(sun_nirayana)
 
     ugadi = ugadi_date
     trad_sy = traditional_shaka_year_from_ugadi(ugadi_date)
+    # gregorian_date before ugadi_date is unambiguously the tail end of the
+    # PRECEDING Shaka year (e.g. Phalguna Krishna Paksha just before the next
+    # Ugadi) -- ugadi_date always marks that year's forward boundary, so
+    # anything earlier belongs one Shaka year back.
+    if ugadi_date is not None and gregorian_date < ugadi_date and trad_sy is not None:
+        trad_sy -= 1
 
     lunar_idx: int | None = None
-    if ugadi and tny_chain:
+    is_adhika = False
+    is_kshaya = False
+    if ugadi and moon_sun_diff_by_date and sun_nirayana_by_date:
+        resolved = amanta_masa_with_adhika_kshaya(ugadi, gregorian_date, moon_sun_diff_by_date, sun_nirayana_by_date)
+        if resolved is not None:
+            lunar_idx, is_adhika, is_kshaya = resolved
+    if lunar_idx is None and ugadi and moon_sun_diff_by_date:
+        lunar_idx = amanta_month_index_from_aysm(ugadi, gregorian_date, moon_sun_diff_by_date)
+    elif lunar_idx is None and ugadi and tny_chain:
         lunar_idx = amanta_month_index_from_tithi_chain(ugadi, gregorian_date, tny_chain)
 
     if trad_sy is not None and lunar_idx is not None:
         lunar_masa = MASA_NAMES[lunar_idx % 12]
+        if is_adhika:
+            lunar_masa = f"Adhika {lunar_masa}"
         shaka_year = trad_sy
         shaka_month = lunar_masa
         shaka_day = tithi_no
         shaka_date_str = f"{shaka_month} {shaka_day}, Shaka {shaka_year}"
         samvatsara = get_samvatsara(trad_sy)
         cal_note = "Telugu amānta (Ugādhi + TNY); month Śukla Pratipadā→Amāvāsyā"
+        if is_adhika:
+            cal_note += " | adhika_masa: extra month, no Sankranti this cycle — named after the following (nija) month"
+        if is_kshaya:
+            cal_note += " | kshaya_masa: two Sankranti fell within one lunar month — a month name was skipped"
     elif trad_sy is not None:
         shaka_year = trad_sy
         shaka_month = saura_masa
@@ -277,6 +500,8 @@ def get_all_calendar_info(
         "shaka_date_str": shaka_date_str,
         "samvatsara":     samvatsara,
         "masa":           lunar_masa,
+        "masa_is_adhika": is_adhika,
+        "masa_is_kshaya": is_kshaya,
         "saura_masa":     saura_masa,
         "paksha":         get_paksha(tithi_no),
         "kali_year":      get_kali_year(shaka_year),

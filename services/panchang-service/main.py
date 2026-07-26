@@ -153,42 +153,52 @@ from core.calculations.ugadi_resolve import (
     set_cached_ugadi,
 )
 
-from core.pata_engine import get_pata_events, get_pata_series
+from core.pata_engine import get_pata_events, get_pata_series, DEFAULT_DEC_SOURCE
+from core.lagna_engine import get_lagna_periods, VALID_METHODS
 
 # Pāta Events API Route (Vyatīpāta / Vaidhṛti / Sāmānya — from Sun & Moon declination)
 @app.get("/api/v1/patas")
 async def get_patas(interp: str = "cubic", dt: int = 1, bimba: int = 0,
-                    topo: int = 0, lat: Optional[float] = None, lon: Optional[float] = None):
+                    topo: int = 0, lat: Optional[float] = None, lon: Optional[float] = None,
+                    source: str = DEFAULT_DEC_SOURCE):
     """
     Return all detected Pāta events across the bundled declination dataset.
     Each event carries its classification (Vyatīpāta / Vaidhṛti / Sāmānya) and
     Sparśa (start) / Madhya (peak) / Mokṣa (end) timings in UT.
 
-    interp: "cubic" (smooth Catmull-Rom, default, ~1 min accurate) or "linear".
+    interp: "cubic" (default, smooth Catmull-Rom through the surrounding daily
+            points, ~1 min accurate near the solstices) or "linear" (straight-line
+            between adjacent days — mistimes the krānti-sāmya by up to ~1h near a
+            solstice). Only affects daily-only sources.
     dt: 1 (default) applies ΔT (Moon TT→UT); 0 treats TT and UT as identical.
     bimba: 0 (default) fixed 32' contact tolerance; 1 uses the day's true
            Sun+Moon disc sizes (JPL Horizons angular diameters).
     topo: 0 (default) geocentric; 1 topocentric — diurnal parallax applied for the
           observer at lat/lon (defaults to the server's configured location).
+    source: declination dataset — "pos_pdf" (default), "ours_xlsx",
+            "horizons_xlsx", "horizons_30min", or "horizons_1min".
     """
     try:
         return get_pata_events(interp=interp, apply_dt=bool(dt), true_bimba=bool(bimba),
                                topo=bool(topo),
                                obs_lat=lat if lat is not None else SUNRISE_LAT_DEG,
-                               obs_lon=lon if lon is not None else SUNRISE_LON_DEG)
+                               obs_lon=lon if lon is not None else SUNRISE_LON_DEG,
+                               source=source)
     except FileNotFoundError:
         raise HTTPException(status_code=503, detail="Pāta declination dataset not available on server.")
 
 
 @app.get("/api/v1/patas/series")
 async def get_patas_series(interp: str = "cubic", dt: int = 1, bimba: int = 0,
-                           topo: int = 0, lat: Optional[float] = None, lon: Optional[float] = None):
+                           topo: int = 0, lat: Optional[float] = None, lon: Optional[float] = None,
+                           source: str = DEFAULT_DEC_SOURCE):
     """Raw daily + hourly declination series (for the Author review view)."""
     try:
         return get_pata_series(interp=interp, apply_dt=bool(dt), true_bimba=bool(bimba),
                                topo=bool(topo),
                                obs_lat=lat if lat is not None else SUNRISE_LAT_DEG,
-                               obs_lon=lon if lon is not None else SUNRISE_LON_DEG)
+                               obs_lon=lon if lon is not None else SUNRISE_LON_DEG,
+                               source=source)
     except FileNotFoundError:
         raise HTTPException(status_code=503, detail="Pāta declination dataset not available on server.")
 
@@ -390,6 +400,160 @@ async def get_sidereal(date_str: str, db: AsyncSession = Depends(get_db)):
         "val2_hms": record.val2_hms
     }
 
+# Lagna (Ascendant) Period API Route — Rasi periods for a date/location, method-toggled
+@app.get("/api/v1/lagna")
+async def get_lagna(date_str: str, lat: Optional[float] = None, lon: Optional[float] = None,
+                    method: str = "analytic", db: AsyncSession = Depends(get_db)):
+    """
+    Lagna Kalam: how long each Nirayana Rasi holds the ascendant across the given
+    UTC calendar day, for an observer at lat/lon (defaults to the server's
+    configured location).
+
+    method: "analytic" (default, closed-form GAST/nutation, core/utils/sidereal.py)
+            or "skyfield" (JPL/IAU2006 reference-grade cross-check,
+            core/skyfield_provider.py — requires the `skyfield` package).
+    """
+    try:
+        target_date = datetime.strptime(date_str, "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+
+    if method not in VALID_METHODS:
+        raise HTTPException(status_code=400, detail=f"Invalid method. Use one of {VALID_METHODS}")
+
+    if (lat is None) ^ (lon is None):
+        raise HTTPException(
+            status_code=400,
+            detail="Query parameters `lat` and `lon` must both be provided, or both omitted for server default.",
+        )
+
+    calc_lat = lat if lat is not None else SUNRISE_LAT_DEG
+    calc_lon = lon if lon is not None else SUNRISE_LON_DEG
+
+    tomorrow_date = target_date + timedelta(days=1)
+    today_aysm, tomorrow_aysm, sun_record = (
+        (await db.execute(select(AysmRecord).where(AysmRecord.date == target_date))).scalars().first(),
+        (await db.execute(select(AysmRecord).where(AysmRecord.date == tomorrow_date))).scalars().first(),
+        (await db.execute(select(PosRecord).where(PosRecord.date == target_date, PosRecord.pno == 0))).scalars().first(),
+    )
+    if not today_aysm:
+        raise HTTPException(status_code=404, detail=f"No ayanamsha data found for {date_str}. Ensure date is in range 2027-2028.")
+
+    try:
+        periods = get_lagna_periods(target_date, calc_lat, calc_lon, today_aysm.coord_1_deg, method=method)
+    except ModuleNotFoundError:
+        raise HTTPException(status_code=503, detail="skyfield is not installed on this server; method='analytic' is always available.")
+
+    # anchor_rasi_no: the Sun's own Nirayana Rasi at THIS DAY'S SUNRISE — the Lagna
+    # at sunrise is, by definition, the Sun's own ecliptic position at that instant
+    # (the Sun is the body rising), so this is a direct lookup/interpolation, not a
+    # search through `periods`. It changes only at Sankranti (~monthly), and needs
+    # the sunrise instant specifically (not midnight) to land correctly on the
+    # Sankranti day itself, where the old/new Rasi is only correct before/after the
+    # exact transition — same reasoning CLAUDE.md's ayanamsha-validation phase uses.
+    anchor_rasi_no = None
+    if sun_record and tomorrow_aysm:
+        sun_times = calculate_sunrise_sunset(
+            sun_record.dec_decimal_degrees, sun_record.transit_time,
+            latitude_deg=calc_lat, longitude_deg=calc_lon,
+        )
+        sr_parts = sun_times["sunrise"].split(":")
+        sunrise_h = int(sr_parts[0]) + int(sr_parts[1]) / 60.0
+        # AysmRecord.coord_3_deg is already Nirayana (verified against the DB: it sits
+        # at ~335 deg at the actual tropical equinox and crosses 0 exactly at Mesha
+        # Sankranti) despite being called "Sun tropical longitude" elsewhere in this
+        # codebase (main.py's daily-panchang, ugadi_resolve.py, calendar_systems.py) —
+        # so no further ayanamsha subtraction here.
+        d_today, d_tmrw = today_aysm.coord_3_deg, tomorrow_aysm.coord_3_deg
+        if d_tmrw < d_today:
+            d_tmrw += 360.0
+        sun_nir_at_sunrise = (d_today + (sunrise_h / 24.0) * (d_tmrw - d_today)) % 360.0
+        anchor_rasi_no = int(sun_nir_at_sunrise // 30.0) % 12
+
+    return {
+        "date": date_str,
+        "method": method,
+        "ayanamsha_deg": today_aysm.coord_1_deg,
+        "anchor_rasi_no": anchor_rasi_no,
+        "lagna_periods": periods,
+        "location_context": build_location_context(calculation_lat=lat, calculation_lon=lon) if lat is not None else build_location_context(),
+    }
+
+
+@app.get("/api/v1/sun-times")
+async def get_sun_times(
+    db: AsyncSession = Depends(get_db),
+    lat: Optional[float] = Query(default=None, ge=-90, le=90, description="Observer latitude (°N positive)"),
+    lon: Optional[float] = Query(default=None, ge=-180, le=180, description="Observer longitude (°E positive)"),
+    location_name: Optional[str] = Query(default=None, max_length=160, description="Display label for the selected place"),
+    from_date: Optional[str] = Query(default=None, alias="from", description="Start date YYYY-MM-DD (inclusive)"),
+    to_date: Optional[str] = Query(default=None, alias="to", description="End date YYYY-MM-DD (inclusive)"),
+):
+    """
+    Complete list of sunrise / sunset (and Dina Pramāṇam) for every day in the
+    ephemeris, computed for the observer location. One row per date.
+
+    Sunrise/sunset are derived from the Sun's declination + transit
+    (`pos_ephemeris`, pno=0) via the same geometry as `/daily-panchang`.
+    Default observer location comes from server env; pass `lat`+`lon` to override.
+    Optional `from`/`to` (YYYY-MM-DD) restrict the range.
+    """
+    if (lat is None) ^ (lon is None):
+        raise HTTPException(
+            status_code=400,
+            detail="Query parameters `lat` and `lon` must both be provided, or both omitted for server default.",
+        )
+
+    calc_lat = lat if lat is not None else SUNRISE_LAT_DEG
+    calc_lon = lon if lon is not None else SUNRISE_LON_DEG
+
+    def _parse(name: str, raw: Optional[str]) -> Optional[date]:
+        if raw is None:
+            return None
+        try:
+            return datetime.strptime(raw, "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"Invalid `{name}` date. Use YYYY-MM-DD")
+
+    start, end = _parse("from", from_date), _parse("to", to_date)
+    if start and end and start > end:
+        raise HTTPException(status_code=400, detail="`from` must be on or before `to`.")
+
+    stmt = select(PosRecord).where(PosRecord.pno == 0)
+    if start:
+        stmt = stmt.where(PosRecord.date >= start)
+    if end:
+        stmt = stmt.where(PosRecord.date <= end)
+    stmt = stmt.order_by(PosRecord.date)
+
+    records = (await db.execute(stmt)).scalars().all()
+
+    rows = []
+    for rec in records:
+        if rec.date is None or rec.dec_decimal_degrees is None:
+            continue
+        times = calculate_sunrise_sunset(
+            rec.dec_decimal_degrees, rec.transit_time,
+            latitude_deg=calc_lat, longitude_deg=calc_lon,
+        )
+        rows.append({
+            "date": rec.date.isoformat(),
+            "sunrise": times["sunrise"],
+            "sunset": times["sunset"],
+            "dina_pramanam": times["dina_pramanam"],
+        })
+
+    return {
+        "count": len(rows),
+        "from": start.isoformat() if start else (rows[0]["date"] if rows else None),
+        "to": end.isoformat() if end else (rows[-1]["date"] if rows else None),
+        "rows": rows,
+        "location_context": build_location_context(
+            calculation_lat=lat, calculation_lon=lon, calculation_name=location_name,
+        ) if lat is not None else build_location_context(),
+    }
+
+
 # Phase 1: Complete Daily Panchangam API Route
 @app.get("/api/v1/daily-panchang/{date_str}")
 async def get_daily_panchang(
@@ -455,7 +619,10 @@ async def get_daily_panchang(
     y_tny_record = next((r for r in tny_records if r.date_str.upper().startswith(y_search_str.upper())), None)
 
     aysm_start = target_date - timedelta(days=400)
-    aysm_end = target_date + timedelta(days=1)
+    # +35d lookahead (not just +1d) so an Adhika Masa interval containing
+    # target_date can be resolved by peeking at the following interval's own
+    # Sankranti count — see amanta_masa_with_adhika_kshaya's docstring.
+    aysm_end = target_date + timedelta(days=35)
     aysm_rows = (await db.execute(
         select(AysmRecord)
         .where(AysmRecord.date >= aysm_start)
@@ -660,7 +827,47 @@ async def get_daily_panchang(
     # 8. Multi-calendar systems (Ugādhi resolved from ephemeris, sunrise tithi)
     # coord_3 = Sun longitude (verified: Sun moves ~1°/day)
     sun_tropical_long = today_aysm.coord_3_deg if today_aysm else 0.0
-    first_tithi_no = tny_record.tithis[0].get('no', 1) if tny_record.tithis else 1
+
+    def _sunrise_tithi_no() -> int:
+        """Tithi active AT sunrise. Rule (confirmed against real TNY data +
+        sunrise): each listed Tithi's end time is compared against THIS day's
+        sunrise; whichever Tithi hasn't yet ended by sunrise — the smallest
+        such end, wrapping an already-passed same-day end forward past the
+        rest so it can't win the comparison — is the one active. E.g. 2027-06-19
+        lists only Tithi 15 ending 6:14, sunrise 5:30 -> 15 still active (Shukla);
+        2027-06-20 lists Tithi 16 ending 8:16, sunrise 5:30, and Tithi 15 already
+        ended the day before -> 16 active (Krishna starts here, not a day early).
+
+        Falls back to the AYSM Moon-Sun angular elongation (same interpolation
+        the Karana block above uses) ONLY when tny_record has no tithi-ending
+        entries for this date at all — the ~16 gap dates across 2027-2028 where
+        a Tithi spans the whole day with nothing ending on it (confirmed via
+        /api/v1/tny, e.g. 2027-04-05, 2027-04-24 both return tithis: []). TNY's
+        own precomputed end times are more precise than this linear angular
+        interpolation, so prefer them whenever available — using the angular
+        method for every day (not just gap days) was landing Shukla->Krishna
+        transitions one day early.
+        """
+        tithis = [t for t in (tny_record.tithis or []) if isinstance(t, dict)]
+        if tithis:
+            best_no, best_end = 1, None
+            for t in tithis:
+                end_h = t.get('h', 0) + t.get('m', 0) / 60.0
+                if end_h < sunrise_h:
+                    end_h += 24.0
+                if best_end is None or end_h < best_end:
+                    best_end, best_no = end_h, t.get('no', 1)
+            return best_no
+        if not today_aysm or not tomorrow_aysm:
+            return 1
+        d_today_ = (today_aysm.coord_2_deg - today_aysm.coord_3_deg) % 360.0
+        d_tmrw_ = (tomorrow_aysm.coord_2_deg - tomorrow_aysm.coord_3_deg) % 360.0
+        if d_tmrw_ < d_today_:
+            d_tmrw_ += 360.0
+        d_sunrise = (d_today_ + (sunrise_h / 24.0) * (d_tmrw_ - d_today_)) % 360.0
+        return int(d_sunrise // 12.0) + 1
+
+    first_tithi_no = _sunrise_tithi_no()
 
     async def resolve_ugadi_for_year(year: int) -> UgadiResolution:
         cached = get_cached_ugadi(year, calc_lat, calc_lon)
@@ -728,6 +935,12 @@ async def get_daily_panchang(
                 for r in chain_rows
             ]
 
+    # AYSM has no gaps (unlike TNY's ~16 empty-tithis dates), so the amanta month
+    # count derived from it can't silently under-count a Tithi 30->1 transition —
+    # see amanta_month_index_from_aysm's docstring.
+    moon_sun_diff_by_date = {d: (r.coord_2_deg - r.coord_3_deg) % 360.0 for d, r in aysm_by_date.items()}
+    sun_nirayana_by_date = {d: r.coord_3_deg % 360.0 for d, r in aysm_by_date.items()}
+
     calendar_info = get_all_calendar_info(
         target_date,
         sun_record.julian_date,
@@ -736,6 +949,8 @@ async def get_daily_panchang(
         tny_chain=tny_chain_payload or None,
         ugadi_date=ugadi_dt,
         ugadi_note=ugadi_note,
+        moon_sun_diff_by_date=moon_sun_diff_by_date,
+        sun_nirayana_by_date=sun_nirayana_by_date,
     )
 
     return {
@@ -748,6 +963,8 @@ async def get_daily_panchang(
         "shaka_day":      calendar_info["shaka_day"],
         "samvatsara":     calendar_info["samvatsara"],
         "masa":           calendar_info["masa"],
+        "masa_is_adhika": calendar_info.get("masa_is_adhika", False),
+        "masa_is_kshaya": calendar_info.get("masa_is_kshaya", False),
         "saura_masa":     calendar_info.get("saura_masa"),
         "paksha":         calendar_info["paksha"],
         "kali_year":      calendar_info["kali_year"],

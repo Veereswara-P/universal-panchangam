@@ -40,6 +40,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from .utils.sidereal import gmst_deg as _gmst_deg
+
 # Solar bimba (disk diameter) in arc-seconds: the pāta "contact" tolerance (32').
 TARGET_BIMBA = 1920
 TARGET_MADHYA = 0
@@ -68,18 +70,29 @@ _DOCS_DATA = Path(__file__).resolve().parents[3] / "Docs" / "Data"
 _POS_FILE = _DOCS_DATA / "POS.OUT"
 _MOON_PDF = _DOCS_DATA / "Moon ra dec 2027-28.pdf"
 
-# ---- Declination source switch (set PATA_DEC_SOURCE env var, or edit the default) ----
+# ---- Declination source switch (per-request `source` param; env var sets the default) ----
+#   "horizons_1min" -> Horizons_1min_Sun_Moon.xlsx    (JPL Horizons apparent of-date, REAL
+#                      1-minute samples, UT — used directly, no daily interpolation;
+#                      built from sun_radec_2027_2028.csv / moon_radec_2027_2028.csv via
+#                      build_horizons_1min_xlsx.py at the repo root)
 #   "horizons_30min"-> Horizons_30min_Sun_Moon.xlsx   (JPL Horizons apparent of-date, REAL
 #                      30-minute samples, UT — used directly, no daily interpolation)
 #   "ours_xlsx"     -> Sun_Moon_Declination.xlsx      (Sun+Moon combined, daily 00:00 TT)
+#                      NOT an independent source: a 100-date sample matches pos_pdf to
+#                      within +/-0.18" (uniform for both Sun and Moon, no drift) — the
+#                      file's own metadata shows creator=openpyxl, i.e. it was written
+#                      by a script FROM POS.OUT + the Moon PDF, not separately computed.
+#                      Treat it as a reformatted/rounded copy of pos_pdf, not a cross-check.
 #   "horizons_xlsx" -> Horizons_ofdate_Sun_Moon.xlsx  (JPL Horizons apparent of-date, 00:00 UT)
 #   "pos_pdf"       -> POS.OUT (Sun) + Moon RA/Dec PDF (Sun 00:00 UT, Moon 00:00 TT)
-PATA_DEC_SOURCE = os.getenv("PATA_DEC_SOURCE", "pos_pdf")
+DEFAULT_DEC_SOURCE = os.getenv("PATA_DEC_SOURCE", "pos_pdf")
+VALID_DEC_SOURCES = ("pos_pdf", "ours_xlsx", "horizons_xlsx", "horizons_30min", "horizons_1min")
 _DECL_XLSX_FILES = {
     "ours_xlsx": _DOCS_DATA / "Sun_Moon_Declination.xlsx",
     "horizons_xlsx": _DOCS_DATA / "Horizons_ofdate_Sun_Moon.xlsx",
 }
 _DECL_30MIN_FILE = _DOCS_DATA / "Horizons_30min_Sun_Moon.xlsx"
+_DECL_1MIN_FILE = _DOCS_DATA / "Horizons_1min_Sun_Moon.xlsx"
 # What a source's "00:00" row stamp means, and hence how ΔT (TT→UT) is applied:
 #   "tt_both"        -> both bodies at 00:00 TT: the whole found-event timeline is
 #                       shifted back by ΔT to land on the UT axis.
@@ -90,17 +103,18 @@ _SOURCE_TIME_BASIS = {
     "ours_xlsx": "tt_both",
     "horizons_xlsx": "ut_both",
     "horizons_30min": "ut_both",
+    "horizons_1min": "ut_both",
     "pos_pdf": "sun_ut_moon_tt",
 }
 
 
-def _time_basis() -> str:
-    return _SOURCE_TIME_BASIS.get(PATA_DEC_SOURCE, "sun_ut_moon_tt")
+def _time_basis(source: str) -> str:
+    return _SOURCE_TIME_BASIS.get(source, "sun_ut_moon_tt")
 
 
-def _effective_delta_t(apply_dt: bool) -> float:
-    """The ΔT actually in force for the active source (0 when stamps are UT)."""
-    return DELTA_T_SEC if (apply_dt and _time_basis() != "ut_both") else 0.0
+def _effective_delta_t(apply_dt: bool, source: str) -> float:
+    """The ΔT actually in force for the given source (0 when stamps are UT)."""
+    return DELTA_T_SEC if (apply_dt and _time_basis(source) != "ut_both") else 0.0
 
 
 # ---- Contact tolerance (bimba) ----
@@ -170,14 +184,6 @@ def _read_radec_hourly() -> list:
                         float(r["moon_ra_deg"]), float(r["moon_dec_deg"]), float(r["moon_delta_au"])))
     out.sort(key=lambda x: x[0])
     return out
-
-
-def _gmst_deg(t: datetime) -> float:
-    """Greenwich mean sidereal time in degrees (IAU 1982; Meeus 12.4)."""
-    jd = 2451545.0 + (t - datetime(2000, 1, 1, 12)).total_seconds() / 86400.0
-    T = (jd - 2451545.0) / 36525.0
-    g = 280.46061837 + 360.98564736629 * (jd - 2451545.0) + 0.000387933 * T * T - T * T * T / 38710000.0
-    return g % 360.0
 
 
 def _topo_dec_shift(t: datetime, ra_deg: float, dec_deg: float, delta_au: float,
@@ -377,12 +383,11 @@ def _read_decl_xlsx(path: Path) -> tuple:
     return sun, moon
 
 
-@lru_cache(maxsize=1)
-def _read_decl_30min() -> tuple:
-    """Real 30-minute (dt_UT, sun_arcsec, moon_arcsec) samples from the Horizons
-    30-minute workbook. Layout: Date (UT) | Sun Dec (deg) | Sun Dec (DMS) |
+def _read_decl_minute_samples(path: Path) -> tuple:
+    """Real sub-daily (dt_UT, sun_arcsec, moon_arcsec) samples from a Horizons
+    minute-step workbook. Layout: Date (UT) | Sun Dec (deg) | Sun Dec (DMS) |
     Moon Dec (deg) | Moon Dec (DMS). The signed decimal-degree columns are used."""
-    df = pd.read_excel(_DECL_30MIN_FILE, sheet_name=0).iloc[:, :5]
+    df = pd.read_excel(path, sheet_name=0).iloc[:, :5]
     df.columns = ["Date", "SunDeg", "SunDMS", "MoonDeg", "MoonDMS"]
     df = df.dropna(subset=["Date", "SunDeg", "MoonDeg"])
     out = [(pd.Timestamp(r.Date).to_pydatetime(), float(r.SunDeg) * 3600.0, float(r.MoonDeg) * 3600.0)
@@ -391,12 +396,24 @@ def _read_decl_30min() -> tuple:
     return tuple(out)
 
 
-def _load_frame(sun_file: Path = _SUN_FILE, moon_file: Path = _MOON_FILE) -> pd.DataFrame:
-    """Daily (date @ 00:00 UT) signed-arcsec frame for Sun & Moon from the source
-    selected by PATA_DEC_SOURCE. Only dates present in BOTH series are kept.
+@lru_cache(maxsize=1)
+def _read_decl_30min() -> tuple:
+    """Real 30-minute samples from the Horizons 30-minute workbook."""
+    return _read_decl_minute_samples(_DECL_30MIN_FILE)
+
+
+@lru_cache(maxsize=1)
+def _read_decl_1min() -> tuple:
+    """Real 1-minute samples from the Horizons 1-minute workbook."""
+    return _read_decl_minute_samples(_DECL_1MIN_FILE)
+
+
+def _load_frame(source: str, sun_file: Path = _SUN_FILE, moon_file: Path = _MOON_FILE) -> pd.DataFrame:
+    """Daily (date @ 00:00 UT) signed-arcsec frame for Sun & Moon from the given
+    declination source. Only dates present in BOTH series are kept.
     (sun_file/moon_file args are unused — kept for call compatibility.)"""
-    if PATA_DEC_SOURCE in _DECL_XLSX_FILES:
-        sun, moon = _read_decl_xlsx(_DECL_XLSX_FILES[PATA_DEC_SOURCE])
+    if source in _DECL_XLSX_FILES:
+        sun, moon = _read_decl_xlsx(_DECL_XLSX_FILES[source])
     else:
         sun = _read_pos_sun()
         moon = _read_moon_pdf()
@@ -514,7 +531,8 @@ def _state(dec: float, dec_next: float) -> dict:
 USE_HOURLY_FILE = False
 
 
-def _hourly_series(interp: str = "cubic", sun_file: Path = _SUN_FILE, moon_file: Path = _MOON_FILE, apply_dt: bool = True):
+def _hourly_series(interp: str = "cubic", sun_file: Path = _SUN_FILE, moon_file: Path = _MOON_FILE, apply_dt: bool = True,
+                   source: str = DEFAULT_DEC_SOURCE):
     """The single UTC hourly (dt, sun, moon) series the engine works on.
 
     Times are UT throughout — the source is 00:00 UT and no timezone shift is
@@ -529,13 +547,13 @@ def _hourly_series(interp: str = "cubic", sun_file: Path = _SUN_FILE, moon_file:
     #   tt_both        -> curves are built on the TT axis as-is, then every timestamp
     #                     is pulled back by ΔT (a TT instant t is UT instant t − ΔT)
     #   ut_both        -> no correction at all
-    if PATA_DEC_SOURCE == "horizons_30min":
-        # Real measured samples every 30 minutes (UT) — no daily interpolation, so
-        # the interp mode is a no-op; the samples ARE the series. ΔT is a no-op too
+    if source in ("horizons_30min", "horizons_1min"):
+        # Real measured samples every 30 (or 1) minutes (UT) — no daily interpolation,
+        # so the interp mode is a no-op; the samples ARE the series. ΔT is a no-op too
         # (ut_both). Event edges/madhya are still linearly refined between samples.
-        return list(_read_decl_30min())
-    basis = _time_basis()
-    df = _load_frame(sun_file, moon_file)
+        return list(_read_decl_1min() if source == "horizons_1min" else _read_decl_30min())
+    basis = _time_basis(source)
+    df = _load_frame(source, sun_file, moon_file)
     df["Sun_ArcSec"] = _fix_signs(df["Sun_ArcSec"].tolist())
     df["Moon_ArcSec"] = _fix_signs(df["Moon_ArcSec"].tolist())
     excel_utc = list(_build_hourly(df, interp, apply_dt and basis == "sun_ut_moon_tt"))
@@ -555,8 +573,8 @@ def _hourly_series(interp: str = "cubic", sun_file: Path = _SUN_FILE, moon_file:
 
 
 def compute_pata_events(sun_file: Path = _SUN_FILE, moon_file: Path = _MOON_FILE, interp: str = "cubic", apply_dt: bool = True, true_bimba: bool = False,
-                        topo: bool = False, obs_lat: float = 17.0, obs_lon: float = 81.78) -> dict:
-    H = _hourly_series(interp, sun_file, moon_file, apply_dt)
+                        topo: bool = False, obs_lat: float = 17.0, obs_lon: float = 81.78, source: str = DEFAULT_DEC_SOURCE) -> dict:
+    H = _hourly_series(interp, sun_file, moon_file, apply_dt, source)
     if topo:
         H = _apply_topocentric(H, obs_lat, obs_lon)
     n = len(H)
@@ -584,11 +602,37 @@ def compute_pata_events(sun_file: Path = _SUN_FILE, moon_file: Path = _MOON_FILE
         # tolerance: linear crossing of ag(t) - thr(t) = 0
         return interpolate_time(H[k0][0], H[k1][0], ag(k0) - thr(k0), ag(k1) - thr(k1), 0)
 
-    def sun_n(i):   # next sun dec (for ayana)
-        return H[min(i + 1, n - 1)][1]
+    # Ayana (rising/falling) is read by comparing a sample to a later one. Near
+    # a body's OWN turning point (Sun at a solstice, Moon at its fortnightly
+    # declination extreme) the real rate drops toward zero, and a fine-grained
+    # source (e.g. 1-minute real samples) can round two ADJACENT samples to the
+    # same value -> a tie that silently defaults to "falling" even while the
+    # body is genuinely still rising. A single FIXED lookahead is wrong either
+    # way: too short and it re-hits the same tie; too long and it overshoots a
+    # fast body's (the Moon's, ~13 deg/day) genuine short-timescale reversal.
+    # So look ahead ADAPTIVELY, one sample at a time, until the value actually
+    # differs from the start -- the minimum gap that clears the rounding noise,
+    # separately for whichever body/instant is being asked about. Capped at 6h
+    # so a body that is (rare, if ever) perfectly flat for longer doesn't walk
+    # off toward the far end of the series.
+    _AYANA_MAX_LOOKAHEAD_MIN = 360.0
+
+    def _next_differing(k, which):   # which: 1=sun, 2=moon (index into H's tuple)
+        v0 = H[k][which]
+        idx = k
+        while idx < n - 1:
+            idx += 1
+            if H[idx][which] != v0:
+                return H[idx][which]
+            if (H[idx][0] - H[k][0]).total_seconds() / 60.0 > _AYANA_MAX_LOOKAHEAD_MIN:
+                break
+        return H[idx][which]
+
+    def sun_n(i):   # next DIFFERING sun dec (for ayana; see _next_differing above)
+        return _next_differing(i, 1)
 
     def moon_n(i):
-        return H[min(i + 1, n - 1)][2]
+        return _next_differing(i, 2)
 
     # Classify a single instant from both bodies' gola + ayana.
     def cls(k):
@@ -692,26 +736,47 @@ def compute_pata_events(sun_file: Path = _SUN_FILE, moon_file: Path = _MOON_FILE
             madhya = interpolate_time(H[mi][0], H[mi + 1][0], g(mi), g(mi + 1), TARGET_MADHYA)
             same_gola = _gola(H[mi][1]) == _gola(H[mi][2])
 
-            # Does either body's gola/ayana turn across the window? Compare the IN-window
-            # endpoints (i .. j); i0 is outside the 32' window.
+            # Whether the registered type actually changes somewhere across the window is
+            # answered by classifying EVERY in-window sample (i..j), not just the two
+            # edges: a transition (or a spurious one-sample wobble) could sit anywhere in
+            # between, and comparing only the edges can both miss a real one (if it
+            # reverses back before j) and manufacture a fake one (if only an edge sample
+            # is noisy). i0 lies just outside the 32' window and is excluded.
+            # If the window was truncated because the SOURCE DATA ran out (moksha_no_data,
+            # j == n-1) rather than because the gap actually widened back past the bimba,
+            # that final sample has no later point to read its own ayana from -- both
+            # bodies default-tie there, which can look like agreement (or a flip) by pure
+            # coincidence rather than a real reading. Drop it from the scan in that case.
+            scan_hi = j - 1 if j >= n - 1 and j > i else j
+            scan = [(k, cls(k)) for k in range(i, scan_hi + 1)]
+            resolved = [(k, c) for k, c in scan if c is not None]
+            distinct_types = []
+            for _, c in resolved:
+                if not distinct_types or distinct_types[-1] != c:
+                    distinct_types.append(c)
+            changed = len(distinct_types) > 1
+
+            # Which field actually flipped, for the UI's "reason" -- read at the window's
+            # edges, which is almost always where a genuine transition shows up.
             s_g0, s_g1 = _gola(H[i][1]), _gola(H[j][1])
             m_g0, m_g1 = _gola(H[i][2]), _gola(H[j][2])
             s_a0, s_a1 = _ayana(H[i][1], sun_n(i)), _ayana(H[j][1], sun_n(j))
             m_a0, m_a1 = _ayana(H[i][2], moon_n(i)), _ayana(H[j][2], moon_n(j))
-            changed = (m_g0 != m_g1) or (m_a0 != m_a1) or (s_g0 != s_g1) or (s_a0 != s_a1)
 
             kind = None
             base = None
             base_end = None
             reason = None
 
-            if valid_zeros:
-                # a real pāta sits at the krānti-sāmya
-                base = cls(mi)
+            if resolved:
+                # a real pāta sits somewhere in this window; read the label at the
+                # krānti-sāmya itself when that resolves cleanly, else the nearest
+                # sample that does.
+                base = cls(mi) if cls(mi) is not None else resolved[0][1]
                 if changed:
                     # the registered type changes mid-event -> Sāmānya
                     kind = "samanya"
-                    base_end = cls(j)
+                    base_end = next((c for c in distinct_types if c != base), distinct_types[-1])
                     if m_g0 != m_g1:
                         reason = {"body": "moon", "field": "gola", "from": m_g0, "to": m_g1, "after_madhya": True}
                     elif m_a0 != m_a1:
@@ -779,55 +844,66 @@ def compute_pata_events(sun_file: Path = _SUN_FILE, moon_file: Path = _MOON_FILE
         "rows": int(n),
         "zero_crossings_scanned": crossings,
         "timezone": "UT (UTC); convert to local mean time downstream",
-        "delta_t_sec": _effective_delta_t(apply_dt),
-        "time_basis": _time_basis(),
+        "delta_t_sec": _effective_delta_t(apply_dt, source),
+        "time_basis": _time_basis(source),
         "bimba_mode": "true_discs" if true_bimba else "fixed_32",
         "bimba_file": _ANG_DIAM_CSV.name if true_bimba else None,
         "observer_mode": "topocentric" if topo else "geocentric",
         "observer": ({"lat_deg": obs_lat, "lon_deg": obs_lon} if topo else None),
-        "declination_source": PATA_DEC_SOURCE,
-        "declination_file": (_DECL_30MIN_FILE.name if PATA_DEC_SOURCE == "horizons_30min"
-                             else _DECL_XLSX_FILES[PATA_DEC_SOURCE].name
-                             if PATA_DEC_SOURCE in _DECL_XLSX_FILES
+        "declination_source": source,
+        "declination_file": (_DECL_1MIN_FILE.name if source == "horizons_1min"
+                             else _DECL_30MIN_FILE.name if source == "horizons_30min"
+                             else _DECL_XLSX_FILES[source].name
+                             if source in _DECL_XLSX_FILES
                              else f"{_POS_FILE.name} (Sun) + {_MOON_PDF.name} (Moon)"),
     }
     return {"coverage": coverage, "count": len(events), "events": events}
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=32)
 def _cached_events(interp: str = "cubic", apply_dt: bool = True, true_bimba: bool = False,
-                   topo: bool = False, obs_lat: float = 17.0, obs_lon: float = 81.78) -> dict:
+                   topo: bool = False, obs_lat: float = 17.0, obs_lon: float = 81.78,
+                   source: str = DEFAULT_DEC_SOURCE) -> dict:
     return compute_pata_events(interp=interp, apply_dt=apply_dt, true_bimba=true_bimba,
-                               topo=topo, obs_lat=obs_lat, obs_lon=obs_lon)
+                               topo=topo, obs_lat=obs_lat, obs_lon=obs_lon, source=source)
 
 
 def get_pata_events(use_cache: bool = True, interp: str = "cubic", apply_dt: bool = True, true_bimba: bool = False,
-                    topo: bool = False, obs_lat: float = 17.0, obs_lon: float = 81.78) -> dict:
-    """Public accessor. Results are cached per (interpolation, ΔT, bimba, observer) mode.
+                    topo: bool = False, obs_lat: float = 17.0, obs_lon: float = 81.78,
+                    source: str = DEFAULT_DEC_SOURCE) -> dict:
+    """Public accessor. Results are cached per (interpolation, ΔT, bimba, observer, source) mode.
 
-    interp: "cubic" (smooth, default) or "linear".
+    interp: "cubic" (smooth Catmull-Rom through the surrounding daily points,
+            ~1 min accurate near the solstices, default) or "linear" (straight-line
+            between days — simpler, but mistimes the krānti-sāmya by up to ~1h
+            near a solstice). Only affects daily-only sources; the real-sampled
+            horizons_30min/horizons_1min sources ignore it.
     apply_dt: True applies ΔT (TT→UT) to the Moon; False treats TT=UT.
     true_bimba: True sizes the contact window with the day's actual Sun+Moon discs
                 (Horizons angular diameters); False uses the flat 32'.
     topo: True applies diurnal parallax for the observer at (obs_lat, obs_lon) —
           the Moon's declination as actually seen from that place; False geocentric.
+    source: which declination dataset to use — "pos_pdf" (default), "ours_xlsx",
+            "horizons_xlsx", "horizons_30min", or "horizons_1min".
     """
     interp = "linear" if interp == "linear" else "cubic"
     obs_lat, obs_lon = round(float(obs_lat), 4), round(float(obs_lon), 4)
-    return (_cached_events(interp, apply_dt, true_bimba, topo, obs_lat, obs_lon) if use_cache
+    source = source if source in VALID_DEC_SOURCES else DEFAULT_DEC_SOURCE
+    return (_cached_events(interp, apply_dt, true_bimba, topo, obs_lat, obs_lon, source) if use_cache
             else compute_pata_events(interp=interp, apply_dt=apply_dt, true_bimba=true_bimba,
-                                     topo=topo, obs_lat=obs_lat, obs_lon=obs_lon))
+                                     topo=topo, obs_lat=obs_lat, obs_lon=obs_lon, source=source))
 
 
 def compute_pata_series(interp: str = "cubic", apply_dt: bool = True, true_bimba: bool = False,
-                        topo: bool = False, obs_lat: float = 17.0, obs_lon: float = 81.78) -> dict:
+                        topo: bool = False, obs_lat: float = 17.0, obs_lon: float = 81.78,
+                        source: str = DEFAULT_DEC_SOURCE) -> dict:
     """Raw declination series for the Author review view.
 
     - daily : one [date, sun_arcsec, moon_arcsec] per day (the day's first sample)
     - hourly: every [ISO-minute, sun_arcsec, moon_arcsec] the engine uses
     - event_days: {date: [{index, kind, base, role}]} where role is sparsha/madhya/moksha
     """
-    H = _hourly_series(interp, apply_dt=apply_dt)
+    H = _hourly_series(interp, apply_dt=apply_dt, source=source)
     if topo:
         H = _apply_topocentric(H, obs_lat, obs_lon)
     hr = _read_hourly(_HOURLY_FILE) if USE_HOURLY_FILE else []
@@ -851,7 +927,7 @@ def compute_pata_series(interp: str = "cubic", apply_dt: bool = True, true_bimba
 
     event_days: dict[str, list] = {}
     for e in get_pata_events(interp=interp, apply_dt=apply_dt, true_bimba=true_bimba,
-                             topo=topo, obs_lat=obs_lat, obs_lon=obs_lon)["events"]:
+                             topo=topo, obs_lat=obs_lat, obs_lon=obs_lon, source=source)["events"]:
         for role in ("sparsha", "madhya", "moksha"):
             v = e.get(role)
             if v:
@@ -865,17 +941,20 @@ def compute_pata_series(interp: str = "cubic", apply_dt: bool = True, true_bimba
             "delta_t_sec": DELTA_T_SEC if apply_dt else 0.0}
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=32)
 def _cached_series(interp: str = "cubic", apply_dt: bool = True, true_bimba: bool = False,
-                   topo: bool = False, obs_lat: float = 17.0, obs_lon: float = 81.78) -> dict:
+                   topo: bool = False, obs_lat: float = 17.0, obs_lon: float = 81.78,
+                   source: str = DEFAULT_DEC_SOURCE) -> dict:
     return compute_pata_series(interp=interp, apply_dt=apply_dt, true_bimba=true_bimba,
-                               topo=topo, obs_lat=obs_lat, obs_lon=obs_lon)
+                               topo=topo, obs_lat=obs_lat, obs_lon=obs_lon, source=source)
 
 
 def get_pata_series(use_cache: bool = True, interp: str = "cubic", apply_dt: bool = True, true_bimba: bool = False,
-                    topo: bool = False, obs_lat: float = 17.0, obs_lon: float = 81.78) -> dict:
+                    topo: bool = False, obs_lat: float = 17.0, obs_lon: float = 81.78,
+                    source: str = DEFAULT_DEC_SOURCE) -> dict:
     interp = "linear" if interp == "linear" else "cubic"
     obs_lat, obs_lon = round(float(obs_lat), 4), round(float(obs_lon), 4)
-    return (_cached_series(interp, apply_dt, true_bimba, topo, obs_lat, obs_lon) if use_cache
+    source = source if source in VALID_DEC_SOURCES else DEFAULT_DEC_SOURCE
+    return (_cached_series(interp, apply_dt, true_bimba, topo, obs_lat, obs_lon, source) if use_cache
             else compute_pata_series(interp=interp, apply_dt=apply_dt, true_bimba=true_bimba,
-                                     topo=topo, obs_lat=obs_lat, obs_lon=obs_lon))
+                                     topo=topo, obs_lat=obs_lat, obs_lon=obs_lon, source=source))

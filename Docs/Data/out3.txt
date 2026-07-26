@@ -1,0 +1,7 @@
+peer count: 28
+pos linear count: 29
+pos curve count: 28
+Horizons linear count: 29
+Horizons Curve count: 29
+30 min Horizons Curve count: 29
+30 min Horizons linear count: 29

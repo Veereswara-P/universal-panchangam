@@ -9,7 +9,9 @@ Planetary Transits Calculator
   Requires ~45 days of GLONPT history in `glonpt_rows`.
 
 GLONPT pno: 0 Sun … 6 Saturn, 7 Uranus, 8 Neptune, 9 Pluto.
-Chandra / Rahu / Ketu: placeholders until GLONPT rows exist.
+Chandra: GLONPT carries no Moon → derived from 97AYSM nirāyaṇa longitude.
+Rāhu / Ketu: not in GLONPT → tabulated Nirāyaṇa True/Mean node from RAHU.txt
+  (see rahu_data), falling back to the analytic Meeus mean node when out of range.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import math
 from typing import Any
 
 from .nakshatra import NAKSHATRA_NAMES, lon_to_total_pada_index
+from . import rahu_data
 
 _PADA_SIZE = 360.0 / 108.0
 
@@ -566,7 +569,39 @@ def compute_all_transits(
                 }
             )
             continue
-        # Rāhu / Ketu: no ephemeris in the data → MEAN lunar node (Rāhu = node, Ketu = +180°).
+        # Rāhu / Ketu (Ketu = Rāhu + 180°). Prefer the tabulated Nirāyaṇa TRUE node
+        # from RAHU.txt (with the mean node alongside); fall back to the analytic
+        # Meeus mean node only when the date is outside that feed's range.
+        if pend_name in ("Rahu", "Ketu"):
+            rec = rahu_data.rahu_at_sunrise(td, tm, sr_h)
+            if rec is not None:
+                offset = 0.0 if pend_name == "Rahu" else 180.0
+                nir = (float(rec["true"]) + offset) % 360.0
+                nir_mean = (float(rec["mean"]) + offset) % 360.0
+                trop = (nir + ay_used) % 360.0  # sāyana = nirāyaṇa + ayanāṁśa
+                retro = bool(rec["retro"])
+                d_say = decompose_ecliptic(trop)
+                d_nir = decompose_ecliptic(nir)
+                at_sunrise.append(
+                    {
+                        "pno": pend_pno, "name": pend_name, "available": True,
+                        "retrograde": retro, "motion": "retrograde" if retro else "direct",
+                        "sayana_dms": decimal_deg_to_dms(trop),
+                        "sayana_rashi": d_say["rashi"], "sayana_nakshatra": d_say["nakshatra"],
+                        "sayana_pada": d_say["pada"], "sayana_deg": round(trop, 4),
+                        "nirayana_dms": decimal_deg_to_dms(nir),
+                        "nirayana_rashi": d_nir["rashi"], "nirayana_nakshatra": d_nir["nakshatra"],
+                        "nirayana_pada": d_nir["pada"], "nirayana_deg": round(nir, 4),
+                        "mean_nirayana_deg": round(nir_mean, 4),
+                        "mean_nirayana_dms": decimal_deg_to_dms(nir_mean),
+                        "tropical_deg": round(trop, 4), "sidereal_deg": round(nir, 4),
+                        "rashi": d_nir["rashi"], "nakshatra": d_nir["nakshatra"], "pada": d_nir["pada"],
+                        "source": "RAHU.txt (Nirāyaṇa True/Mean node, transcribed PDF)",
+                        "node_type": "true",
+                    }
+                )
+                continue
+        # Fallback: analytic MEAN lunar node (Rāhu = node, Ketu = +180°).
         if pend_name in ("Rahu", "Ketu") and julian_date is not None:
             node_trop = mean_lunar_node(julian_date)
             trop = node_trop if pend_name == "Rahu" else (node_trop + 180.0) % 360.0
@@ -585,7 +620,8 @@ def compute_all_transits(
                     "nirayana_pada": d_nir["pada"], "nirayana_deg": round(nir, 4),
                     "tropical_deg": round(trop, 4), "sidereal_deg": round(nir, 4),
                     "rashi": d_nir["rashi"], "nakshatra": d_nir["nakshatra"], "pada": d_nir["pada"],
-                    "source": "Mean lunar node (Meeus)", "node_type": "mean",
+                    "source": "Mean lunar node (Meeus) — fallback, date out of RAHU.txt range",
+                    "node_type": "mean",
                 }
             )
             continue

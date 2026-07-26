@@ -1,0 +1,7 @@
+=== pos linear rows= 32 ===
+=== pos curve rows= 31 ===
+=== Horizons linear rows= 32 ===
+=== Horizons Curve rows= 32 ===
+=== 30 min Horizons Curve rows= 32 ===
+=== 30 min Horizons linear rows= 32 ===
+=== peer rows= 29 ===

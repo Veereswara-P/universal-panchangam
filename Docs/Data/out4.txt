@@ -1,0 +1,6 @@
+pos linear               matched=26/28  mean_abs_diff_min= 23.12  max_abs_diff_min= 81.13  min= -81.13  max=  77.33
+pos curve                matched=26/28  mean_abs_diff_min=  1.17  max_abs_diff_min=  2.67  min=  -1.12  max=   2.67
+Horizons linear          matched=26/28  mean_abs_diff_min= 23.22  max_abs_diff_min= 82.30  min= -82.30  max=  76.22
+Horizons Curve           matched=26/28  mean_abs_diff_min=  0.85  max_abs_diff_min=  2.22  min=  -2.22  max=   1.53
+30 min Horizons Curve    matched=26/28  mean_abs_diff_min=  0.31  max_abs_diff_min=  0.87  min=  -0.15  max=   0.87
+30 min Horizons linear   matched=26/28  mean_abs_diff_min=  0.31  max_abs_diff_min=  0.87  min=  -0.15  max=   0.87
