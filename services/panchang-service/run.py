@@ -15,4 +15,4 @@ import uvicorn
 
 if __name__ == "__main__":
     # loop="asyncio" so uvicorn uses the policy we just set (not its own proactor setup)
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, loop="asyncio")
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, loop="asyncio", reload=True)

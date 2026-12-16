@@ -30,8 +30,10 @@ To find the exact time a Karana ends, we use linear interpolation across the 24-
 - $K_2$ ends at: $Tithi \times 12$ degrees.
 
 ### Nakshatra (Lunar Mansion)
-The ecliptic ($360^\circ$) is divided into 27 Nakshatras, each spanning exactly $13^\circ 20'$ ($13.333^\circ$). 
-- $Nakshatra\_Number = \lceil \frac{L_m}{13.333} \rceil$
+The ecliptic ($360^\circ$) is divided into 27 equal Nakshatras, each spanning exactly $13^\circ 20'$ ($ \frac{40}{3}^\circ = 13.333333...^\circ $).
+Lunar longitude $L_m$ is normalized to $[0^\circ, 360^\circ)$:
+- $Nakshatra\_Number = \left\lfloor \frac{L_m \pmod{360}}{40/3} \right\rfloor + 1$
+At exactly $360^\circ$ (or $0^\circ$), the value evaluates to Nakshatra 1 (Ashwini), correctly cycling through the 27 asterisms.
 
 ## 4. Auspicious Periods
 
@@ -43,6 +45,8 @@ Specific ordinal indices (e.g., 8th and 11th on Monday) dictate when the Durmuhu
 
 ### Varjyam (Thyajya) & Amrita Kalam
 Both periods are derived directly from the active Nakshatra. They start at a specific *Ghati offset* measured from the **start of the Nakshatra** (not sunrise).
-Because a Nakshatra rarely lasts exactly 60 Ghatis (24 hours), the traditional offset (e.g., 19 Ghatis for Uttara Phalguni) must be scaled proportionally based on the true duration of the Nakshatra.
-- $Scale\_Ratio = \frac{True\_Duration\_Hours \times 2.5}{60.0}$
+Because a Nakshatra rarely lasts exactly 60 Ghatis (24 hours), the traditional offset (e.g., 18 Ghatis for Uttara Phalguni, 30 Ghatis for Revati) must be scaled proportionally based on the true duration of the Nakshatra:
+- $Scale\_Ratio = \frac{True\_Duration\_Hours \times 2.5}{60.0} = \frac{True\_Duration\_Hours}{24.0}$
 - $Actual\_Offset\_Hours = Table\_Offset \times Scale\_Ratio \times 0.4$
+- $Event\_Duration\_Hours = 4.0 \times Scale\_Ratio \times 0.4$ (4 Ghatis base duration, proportionally scaled)
+- Standard Telugu / South Indian offsets follow classical texts (*Muhurtha Martanda*, *Kalamrita*), ensuring exact alignment with regional almanacs.

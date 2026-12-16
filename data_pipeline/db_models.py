@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, Float, String, Date, JSON, Boolean, create_engine
+from sqlalchemy import Column, Integer, Float, String, Date, JSON, Boolean, Text, DateTime, func, create_engine
 from sqlalchemy.orm import declarative_base, relationship
 
 Base = declarative_base()
@@ -111,6 +111,27 @@ class TnyMoonRasiRecord(Base):
     m = Column(Float, nullable=True)
     ends_today = Column(Boolean, default=False)
     source_file = Column(String(40), nullable=True)
+
+
+class ScrapedPanchangRecord(Base):
+    """
+    Stores raw & parsed web scraping panchang data with a 30-day grace period.
+    """
+    __tablename__ = 'scraped_panchang_cache'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    cache_key = Column(String(255), unique=True, index=True)
+    source_id = Column(String(50), index=True)
+    date = Column(Date, index=True)
+    target_url = Column(String(512))
+    location_name = Column(String(100))
+    latitude = Column(Float)
+    longitude = Column(Float)
+    scraped_at = Column(DateTime(timezone=True), index=True)
+    expires_at = Column(DateTime(timezone=True), index=True)
+    status = Column(String(50))
+    elements = Column(JSON)
+    raw_html = Column(Text, nullable=True)
+    html_length_bytes = Column(Integer, nullable=True)
 
 # Configuration for future use
 def get_engine(db_url="postgresql+psycopg://postgres:postgres@localhost:5432/astro_db"):

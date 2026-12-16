@@ -141,6 +141,7 @@ def _pada_crossings_nirayana_interval(
     retrograde: bool,
     segment_base: date,
     ay_used: float,
+    tz_offset_hours: float = 5.5,
 ) -> list[dict[str, Any]]:
     """Pada/nakshatra boundary crossings in one 24h step; nirayana finds times, tropical interpolates Sayana."""
     t0, t1 = t0_nir, t1_nir
@@ -200,7 +201,7 @@ def _pada_crossings_nirayana_interval(
             summary = f"{planet_name}{retro_label} → {nak_name} Pada {pada_no}"
             kind = "pada"
 
-        ev_dt = midnight + timedelta(hours=fraction * 24.0)
+        ev_dt = midnight + timedelta(hours=tz_offset_hours + fraction * 24.0)
         time_s = ev_dt.strftime("%H:%M")
 
         say_lon = (t0_tr + fraction * diff_tr) % 360.0
@@ -241,6 +242,7 @@ def _moon_crossings(
     moon_nir_tomorrow: float,
     target_date: date,
     ay_used: float,
+    tz_offset_hours: float = 5.5,
 ) -> list[dict[str, Any]]:
     """Chandra nakṣatra/pāda crossings for the day. GLONPT carries no Moon, so — like the
     sunrise position — this derives them from the 97AYSM Moon NIRĀYAṆA longitude at 00:00 UT
@@ -272,7 +274,7 @@ def _moon_crossings(
         else:
             kind = "pada"
             summary = f"Chandra → {d_nir['nakshatra']} Pada {d_nir['pada']}"
-        ev_dt = base + timedelta(hours=5.5 + fraction * 24.0)
+        ev_dt = base + timedelta(hours=tz_offset_hours + fraction * 24.0)
         out.append(
             {
                 "planet": "Chandra",
@@ -382,6 +384,7 @@ def compute_all_transits(
     moon_nir_today: float | None = None,
     moon_nir_tomorrow: float | None = None,
     julian_date: float | None = None,
+    tz_offset_hours: float = 5.5,
 ) -> dict[str, Any]:
     ay_used = AYANAMSA_FALLBACK if ayanamsa_deg is None else float(ayanamsa_deg)
 
@@ -420,7 +423,10 @@ def compute_all_transits(
         elif diff_tropical > 180:
             diff_tropical -= 360.0
 
-        sr_tropical = (t0 + diff_tropical * (sr_h / 24.0)) % 360.0
+        # GLONPT is tabulated at 00:00 UT; sunrise is local clock time (UT + tz_offset_hours).
+        # To interpolate to local sunrise, use elapsed UT fraction: (sr_h - tz_offset_hours) / 24.0.
+        ut_frac = (sr_h - tz_offset_hours) / 24.0
+        sr_tropical = (t0 + diff_tropical * ut_frac) % 360.0
         sr_nir = nirayana(sr_tropical, ay_used)
         retro = diff_tropical < 0
 
@@ -457,7 +463,7 @@ def compute_all_transits(
         t_tmrw_nir = nirayana(t1, ay_used)
         raw_events.extend(
             _pada_crossings_nirayana_interval(
-                name, t_today_nir, t_tmrw_nir, t0, t1, retro, td, ay_used
+                name, t_today_nir, t_tmrw_nir, t0, t1, retro, td, ay_used, tz_offset_hours=tz_offset_hours
             )
         )
 
@@ -481,12 +487,13 @@ def compute_all_transits(
                         retro2,
                         tm,
                         ay_used,
+                        tz_offset_hours=tz_offset_hours,
                     )
                 )
 
     # Chandra crossings (not in GLONPT) — derived from the 97AYSM Moon nirāyaṇa longitude.
     if moon_nir_today is not None and moon_nir_tomorrow is not None:
-        raw_events.extend(_moon_crossings(moon_nir_today, moon_nir_tomorrow, td, ay_used))
+        raw_events.extend(_moon_crossings(moon_nir_today, moon_nir_tomorrow, td, ay_used, tz_offset_hours=tz_offset_hours))
 
     events = [e for e in raw_events if vedic_start <= e["event_dt"] < vedic_end]
 
@@ -534,10 +541,10 @@ def compute_all_transits(
         # for a full position; fall back to the TNY rāśi if longitude is absent.
         if pend_name == "Chandra" and moon_nir_today is not None and moon_nir_tomorrow is not None:
             m_diff = (moon_nir_tomorrow - moon_nir_today) % 360.0  # forward motion, wrap-safe
-            # 97AYSM is tabulated at 00:00 UT; sunrise is local (IST = UT+5.5h). The
+            # 97AYSM is tabulated at 00:00 UT; sunrise is local clock time (UT + tz_offset_hours). The
             # Moon moves ~0.5°/h, so interpolate against the UT hour, not the local hour,
             # else it overshoots the nakṣatra boundary. Clamp to the [today, tomorrow] span.
-            ut_frac = max(0.0, min(1.0, (sr_h - 5.5) / 24.0))
+            ut_frac = max(0.0, min(1.0, (sr_h - tz_offset_hours) / 24.0))
             sr_moon_nir = (moon_nir_today + m_diff * ut_frac) % 360.0
             sr_moon_say = (sr_moon_nir + ay_used) % 360.0
             m_say = decompose_ecliptic(sr_moon_say)
@@ -573,7 +580,7 @@ def compute_all_transits(
         # from RAHU.txt (with the mean node alongside); fall back to the analytic
         # Meeus mean node only when the date is outside that feed's range.
         if pend_name in ("Rahu", "Ketu"):
-            rec = rahu_data.rahu_at_sunrise(td, tm, sr_h)
+            rec = rahu_data.rahu_at_sunrise(td, tm, sr_h, tz_offset_hours=tz_offset_hours)
             if rec is not None:
                 offset = 0.0 if pend_name == "Rahu" else 180.0
                 nir = (float(rec["true"]) + offset) % 360.0

@@ -63,12 +63,13 @@ def get_true_mean(d: date) -> tuple[float, float] | None:
 def rahu_at_sunrise(
     target_date: date,
     tomorrow_date: date,
-    sunrise_hour_ist: float,
+    sunrise_hour_local: float,
+    tz_offset_hours: float = 5.5,
 ) -> dict[str, float | bool] | None:
     """True & mean Nirāyaṇa Rāhu interpolated to local sunrise, plus retrograde flag.
 
-    The table is stamped at 00:00 UT; sunrise is local IST (UT + 5.5h). The node
-    creeps <0.25°/day, so a linear interpolation against the UT hour is ample.
+    The table is stamped at 00:00 UT; sunrise is local clock time (UT + tz_offset_hours).
+    The node creeps <0.25°/day, so a linear interpolation against the UT hour is ample.
     Returns None when either day is outside the tabulated range (caller falls back
     to the analytic mean node).
     """
@@ -77,7 +78,7 @@ def rahu_at_sunrise(
     if today is None:
         return None
 
-    ut_frac = max(0.0, min(1.0, (sunrise_hour_ist - 5.5) / 24.0))
+    ut_frac = max(0.0, min(1.0, (sunrise_hour_local - tz_offset_hours) / 24.0))
 
     if tomorrow is None:
         true_sr, mean_sr = today

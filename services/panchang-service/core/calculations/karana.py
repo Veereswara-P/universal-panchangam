@@ -70,3 +70,24 @@ def get_karana_timing(
         "karana_1_target_deg": (tithi_num - 1) * 12 + 6,
         "karana_2_target_deg": tithi_num * 12,
     }
+
+
+def interpolate_karana_hour(
+    target_deg: float,
+    d_today: float,
+    d_tmrw_unwrapped: float,
+) -> float | None:
+    """
+    Linearly interpolate the UT hour when Moon-Sun elongation reaches `target_deg`.
+
+    Unwraps `target_deg` across the 360° -> 0° Amavasya boundary when `d_today` is near
+    350°..359° and `d_tmrw_unwrapped` has crossed past 360° (without shifting targets that
+    already ended shortly before `d_today` within the same cycle).
+    """
+    if d_tmrw_unwrapped <= d_today:
+        return None
+    wrapped = float(target_deg)
+    while wrapped < d_today - 180.0:
+        wrapped += 360.0
+    fraction = (wrapped - d_today) / (d_tmrw_unwrapped - d_today)
+    return fraction * 24.0

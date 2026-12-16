@@ -88,3 +88,25 @@ class PataVerdict(Base):
     status = Column(String(16), default="")   # "verified" | "flag" | ""
     note = Column(Text, default="")
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class ScrapedPanchangRecord(Base):
+    """
+    Stores raw & parsed web scraping panchang data with a 30-day grace period.
+    """
+    __tablename__ = 'scraped_panchang_cache'
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    cache_key = Column(String(255), unique=True, index=True)
+    source_id = Column(String(50), index=True)
+    date = Column(Date, index=True)
+    target_url = Column(String(512))
+    location_name = Column(String(100))
+    latitude = Column(Float)
+    longitude = Column(Float)
+    scraped_at = Column(DateTime(timezone=True), index=True)
+    expires_at = Column(DateTime(timezone=True), index=True)
+    status = Column(String(50))
+    elements = Column(JSON)
+    raw_html = Column(Text, nullable=True)
+    html_length_bytes = Column(Integer, nullable=True)
+
