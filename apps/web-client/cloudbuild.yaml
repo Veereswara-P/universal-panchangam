@@ -1,0 +1,14 @@
+# Invoked from apps/web-client, e.g.:
+#   gcloud builds submit --config=cloudbuild.yaml \
+#     --substitutions=_IMAGE=REGION-docker.pkg.dev/PROJECT/REPO/panchang-web:latest,_BACKEND_URL=https://panchang-service-xxxx.run.app .
+steps:
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - build
+      - --build-arg
+      - "NEXT_PUBLIC_PANCHANG_API=$_BACKEND_URL"
+      - -t
+      - "$_IMAGE"
+      - .
+images:
+  - "$_IMAGE"
