@@ -6,6 +6,8 @@ export type PanchangaEvent = {
   end_h?: number;
   label?: string;
   name?: string;
+  isShesha?: boolean;
+  isContinuation?: boolean;
 };
 
 export type KaranaTiming = { name: string; end_time: string; karana_name?: string };

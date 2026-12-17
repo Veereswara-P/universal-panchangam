@@ -202,7 +202,7 @@ from db.models import (
 from datetime import datetime, timedelta, date
 import asyncio
 from core.calculations import (
-    calculate_sunrise_sunset, get_vara_from_date, compute_karanas_from_tithi, interpolate_karana_hour,
+    calculate_sunrise_sunset, get_vara_from_date, compute_karanas_from_tithi, compute_savana_karanas, interpolate_karana_hour,
     get_tny_names, hours_to_ghatis, calculate_durmuhurtham_details,
     extract_savana_tny_items,
     calculate_all_day_varjyam_amrita, build_panchanga_events,
@@ -966,62 +966,36 @@ async def get_daily_panchang(
     )
 
     karanas = []
-    
-    if tithis and len(tithis) > 0 and today_aysm:
-        # AYSM records: coord_1=Ayanamsa, coord_2=Moon long, coord_3=Sun long
-        # Moon-Sun difference in degrees (increases ~12°/Tithi)
-        d_today = (today_aysm.coord_2_deg - today_aysm.coord_3_deg) % 360.0
-        d_tmrw  = (tomorrow_aysm.coord_2_deg - tomorrow_aysm.coord_3_deg) % 360.0 if tomorrow_aysm else d_today + 13.0
-        if d_tmrw < d_today:
-            d_tmrw += 360.0
+    if aysm_by_date:
+        def _aysm_elong(d_obj: date) -> Optional[float]:
+            rec = aysm_by_date.get(d_obj)
+            if not rec:
+                return None
+            return (rec.coord_2_deg - rec.coord_3_deg) % 360.0
 
-        added_karanas = set()
-        for t in tithis:
-            if not isinstance(t, dict):
-                continue
-            t_num = t.get('no', 1)
-            
-            # To get accurate Karanas for the current Vedic Day, we check the tithi and the NEXT tithi.
-            tithis_to_check = [t_num]
-            if t_num < 30: tithis_to_check.append(t_num + 1)
-            else: tithis_to_check.append(1)
-
-            for num in tithis_to_check:
-                k_names = compute_karanas_from_tithi(num)
-                # K1 boundary
-                k1_target = (num - 1) * 12 + 6
-                k1_h = interpolate_karana_hour(k1_target, d_today, d_tmrw)
-                # K2 boundary
-                k2_target = num * 12
-                k2_h = interpolate_karana_hour(k2_target, d_today, d_tmrw)
-
-                # Filter by Vedic day: end time must be within [sunrise_h, sunrise_h + 24)
-                if k1_h is not None and sunrise_h <= k1_h < sunrise_h + 24 and f"{k_names['karana_1']}_{k1_h}" not in added_karanas:
-                    karanas.append({
-                        "name":     k_names["karana_1"],
-                        "end_time": format_vedic_time(k1_h, date_str)
-                    })
-                    added_karanas.add(f"{k_names['karana_1']}_{k1_h}")
-
-                if k2_h is not None and sunrise_h <= k2_h < sunrise_h + 24 and f"{k_names['karana_2']}_{k2_h}" not in added_karanas:
-                    karanas.append({
-                        "name":     k_names["karana_2"],
-                        "end_time": format_vedic_time(k2_h, date_str)
-                    })
-                    added_karanas.add(f"{k_names['karana_2']}_{k2_h}")
-            # (process all tithis; each may contribute karana boundaries within the vedic day)
-
-    if not karanas and today_aysm:
-        d_today = (today_aysm.coord_2_deg - today_aysm.coord_3_deg) % 360.0
-        t_cur = int(d_today / 12.0) + 1
-        k_names = compute_karanas_from_tithi(t_cur)
-        k_name = k_names["karana_1"] if (d_today % 12.0) < 6.0 else k_names["karana_2"]
-        karanas.append({
-            "name": k_name,
-            "end_time": "పూర్తి",
-            "is_ahoratram": True,
-            "ends_today": False,
-        })
+        elongations_by_offset = {
+            offset: _aysm_elong(target_date + timedelta(days=offset))
+            for offset in (-2, -1, 0, 1, 2, 3)
+        }
+        raw_karanas = compute_savana_karanas(
+            elongations_by_offset,
+            sunrise_h=sunrise_h,
+            next_sunrise_h=next_sunrise_h,
+            tz_offset_hours=calc_tz_offset,
+        )
+        for rk in raw_karanas:
+            if rk.get("is_ahoratram"):
+                karanas.append({
+                    "name": rk["name"],
+                    "end_time": "పూర్తి",
+                    "is_ahoratram": True,
+                    "ends_today": False,
+                })
+            else:
+                karanas.append({
+                    "name": rk["name"],
+                    "end_time": format_vedic_time(rk["end_h"], date_str),
+                })
 
     # 4. Names for Tithi, Nakshatra, Yoga (Optimized conversion)
     # VEDIC DAY = Sunrise → next Sunrise (not midnight → midnight)

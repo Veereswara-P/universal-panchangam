@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useLocale, useTranslations } from "@/lib/i18n";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { enumerateIsoDates } from "@/lib/date-range";
@@ -21,6 +21,7 @@ import { DownloadMenu } from "@/components/DownloadMenu";
 import type { ExportSection } from "@/lib/table-export";
 import { getTeluguPeriod } from "@/lib/telugu-time";
 import { extractPanchangaEvents, renderPanchangaEvent } from "@/lib/panchanga-events";
+import { subtractGhatiStrings } from "@/lib/limb-format";
 
 const MAX_CONCURRENT_FETCHES = 6;
 const LUNAR_BOUNDARY_SCAN_LIMIT_DAYS = 62;
@@ -48,6 +49,46 @@ const TOTAL_COLUMNS = 20;
 type ColumnVisibility = boolean[];
 const DEFAULT_COLUMN_ORDER = Array.from({ length: TOTAL_COLUMNS }, (_, index) => index);
 type DinaPramanamMode = "gadiyalu" | "hrs";
+type ScrollMode = "box" | "page";
+type ScrollHeightPreset = "compact" | "standard" | "tall";
+type AutoScrollDir = "off" | "vertical" | "horizontal";
+type AutoScrollSpeed = "slow" | "medium" | "fast";
+
+type ScrollOptions = {
+  fitColumns: boolean;
+  mode: ScrollMode;
+  height: ScrollHeightPreset;
+  stickyHeader: boolean;
+  freezeColumns: number;
+  topScrollbar: boolean;
+  showScrollControls: boolean;
+  autoScrollDir: AutoScrollDir;
+  autoScrollSpeed: AutoScrollSpeed;
+};
+
+const SCROLL_HEIGHT_MAP: Record<ScrollHeightPreset, string> = {
+  compact: "52vh",
+  standard: "72vh",
+  tall: "85vh",
+};
+
+const AUTO_SCROLL_PX_PER_SEC: Record<AutoScrollSpeed, number> = {
+  slow: 28,
+  medium: 65,
+  fast: 140,
+};
+
+const DEFAULT_SCROLL_OPTIONS: ScrollOptions = {
+  fitColumns: true,
+  mode: "box",
+  height: "standard",
+  stickyHeader: true,
+  freezeColumns: 3,
+  topScrollbar: true,
+  showScrollControls: true,
+  autoScrollDir: "off",
+  autoScrollSpeed: "medium",
+};
 
 export type AngaFormatStyle =
   | "traditional"   // ౨౫-౧౯ సా 4:14కు
@@ -660,7 +701,7 @@ function formatTnyList(
   const isTimeEnglish = eff.timeNumerals === "english";
 
   return items
-    .map((x) => {
+    .map((x, idx) => {
       const rawLabel = x[key] ?? `#${x.no}`;
       const name = localizeName(rawLabel) || rawLabel;
       if (angaFormat === "name_only") return name;
@@ -681,8 +722,10 @@ function formatTnyList(
         return te ? `${name} పూర్తి` : `${name} Full`;
       }
 
-      const ghHyphen = formatGhatis(x.ghatis, "hyphen", isGhatiEnglish);
-      const ghDots = formatGhatis(x.ghatis, "dots", isGhatiEnglish);
+      const prevGhatis = idx > 0 ? items[idx - 1]?.ghatis : null;
+      const durGhatis = idx > 0 ? subtractGhatiStrings(x.ghatis, prevGhatis) : x.ghatis;
+      const ghHyphen = formatGhatis(durGhatis, "hyphen", isGhatiEnglish);
+      const ghDots = formatGhatis(durGhatis, "dots", isGhatiEnglish);
 
       if (angaFormat === "ghatis_only") {
         return ghHyphen ? `${name} ${ghHyphen}` : name;
@@ -743,7 +786,7 @@ function formatKaranaList(
   const isGhatiEng = eff.ghatiNumerals === "english";
   const isTimeEng = eff.timeNumerals === "english";
   return data.karanas
-    .map((k) => {
+    .map((k, idx) => {
       const name = localizeName(k.name) || k.name;
       if (eff.angaFormat === "name_only") return name;
 
@@ -763,13 +806,16 @@ function formatKaranaList(
       const p = parseClockParts(k.end_time);
       if (!p) return name;
 
+      const prevP = idx > 0 ? parseClockParts(data.karanas?.[idx - 1]?.end_time) : null;
+      const curGh = clockTimeToGhatisFromSunrise(p.h24, parseInt(p.mins, 10), data.sunrise);
+      const prevGh = prevP ? clockTimeToGhatisFromSunrise(prevP.h24, parseInt(prevP.mins, 10), data.sunrise) : null;
+      const durFormatted = prevGh ? String(subtractGhatiStrings(curGh.formatted, prevGh.formatted) ?? curGh.formatted).replace(".", "-") : curGh.formatted;
+
       if (eff.angaFormat === "ghatis_only") {
-        const gh = clockTimeToGhatisFromSunrise(p.h24, parseInt(p.mins, 10), data.sunrise);
-        return `${name} ${toTeluguGhatiDigits(gh.formatted, isGhatiEng)}`;
+        return `${name} ${toTeluguGhatiDigits(durFormatted, isGhatiEng)}`;
       }
       if (eff.angaFormat === "ghatis_ku") {
-        const gh = clockTimeToGhatisFromSunrise(p.h24, parseInt(p.mins, 10), data.sunrise);
-        return `${name} ${toTeluguGhatiDigits(gh.formatted, isGhatiEng)}కు`;
+        return `${name} ${toTeluguGhatiDigits(durFormatted, isGhatiEng)}కు`;
       }
 
       if (eff.angaFormat === "clock12_plain") {
@@ -1671,6 +1717,49 @@ function PanchangTablePageContent() {
   const [draftCellFormats, setDraftCellFormats] = useState<CellFormatSettings>(() => ({ ...DEFAULT_CELL_FORMATS }));
   const [editingCol, setEditingCol] = useState<number | null>(null);
 
+  const [scrollOptions, setScrollOptions] = useState<ScrollOptions>(() => ({ ...DEFAULT_SCROLL_OPTIONS }));
+  const [scrollOptionsLoaded, setScrollOptionsLoaded] = useState(false);
+  const [scrollOptionsOpen, setScrollOptionsOpen] = useState(false);
+  const [autoScrollPaused, setAutoScrollPaused] = useState(false);
+  const [tableScrollWidth, setTableScrollWidth] = useState(0);
+  const [frozenOffsets, setFrozenOffsets] = useState<number[]>([]);
+
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const topScrollRef = useRef<HTMLDivElement | null>(null);
+  const tableElRef = useRef<HTMLTableElement | null>(null);
+  const syncingScrollRef = useRef<"top" | "main" | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("pt-scroll-options-v2");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === "object") {
+          setScrollOptions((prev) => ({
+            ...prev,
+            fitColumns: typeof parsed.fitColumns === "boolean" ? parsed.fitColumns : prev.fitColumns,
+            mode: parsed.mode === "page" ? "page" : "box",
+            height: ["compact", "standard", "tall"].includes(parsed.height) ? parsed.height : prev.height,
+            stickyHeader: typeof parsed.stickyHeader === "boolean" ? parsed.stickyHeader : prev.stickyHeader,
+            freezeColumns: Number.isInteger(parsed.freezeColumns) && parsed.freezeColumns >= 0 && parsed.freezeColumns <= 4 ? parsed.freezeColumns : prev.freezeColumns,
+            topScrollbar: typeof parsed.topScrollbar === "boolean" ? parsed.topScrollbar : prev.topScrollbar,
+            showScrollControls: typeof parsed.showScrollControls === "boolean" ? parsed.showScrollControls : prev.showScrollControls,
+            autoScrollDir: ["off", "vertical", "horizontal"].includes(parsed.autoScrollDir) ? parsed.autoScrollDir : "off",
+            autoScrollSpeed: ["slow", "medium", "fast"].includes(parsed.autoScrollSpeed) ? parsed.autoScrollSpeed : prev.autoScrollSpeed,
+          }));
+        }
+      }
+    } catch { /* ignore */ }
+    setScrollOptionsLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (!scrollOptionsLoaded) return;
+    try {
+      localStorage.setItem("pt-scroll-options-v2", JSON.stringify(scrollOptions));
+    } catch { /* ignore */ }
+  }, [scrollOptions, scrollOptionsLoaded]);
+
   const applyPreset = useCallback((preset: "traditional" | "standard" | "clock" | "ghatis") => {
     if (preset === "traditional") {
       setDraftCellFormats({
@@ -2375,6 +2464,128 @@ function PanchangTablePageContent() {
     [columnOrder, visibleCols],
   );
 
+  const measureTableScroll = useCallback(() => {
+    const tbl = tableElRef.current;
+    if (!tbl) return;
+    setTableScrollWidth(tbl.scrollWidth);
+    const freezeCount = Math.min(scrollOptions.freezeColumns, orderedColumnIndexes.length);
+    if (freezeCount <= 0) {
+      setFrozenOffsets([]);
+      return;
+    }
+    const ths = tbl.querySelectorAll("thead th");
+    const offsets: number[] = [];
+    let acc = 0;
+    for (let i = 0; i < freezeCount && i < ths.length; i++) {
+      offsets.push(acc);
+      acc += ths[i]!.getBoundingClientRect().width;
+    }
+    setFrozenOffsets(offsets);
+  }, [scrollOptions.freezeColumns, orderedColumnIndexes]);
+
+  useLayoutEffect(() => {
+    measureTableScroll();
+    const tbl = tableElRef.current;
+    if (!tbl || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => measureTableScroll());
+    ro.observe(tbl);
+    return () => ro.disconnect();
+  }, [measureTableScroll, snapshots, cellFormats]);
+
+  useEffect(() => {
+    if (scrollOptions.autoScrollDir === "off" || autoScrollPaused) return;
+    let rafId = 0;
+    let lastTs = performance.now();
+    const pxPerSec = AUTO_SCROLL_PX_PER_SEC[scrollOptions.autoScrollSpeed];
+
+    const step = (now: number) => {
+      const dt = Math.min((now - lastTs) / 1000, 0.1);
+      lastTs = now;
+      const delta = pxPerSec * dt;
+      const box = tableScrollRef.current;
+      if (scrollOptions.autoScrollDir === "vertical") {
+        if (scrollOptions.mode === "box" && box) {
+          const maxTop = box.scrollHeight - box.clientHeight;
+          if (box.scrollTop + delta >= maxTop) {
+            box.scrollTop = maxTop;
+            setScrollOptions((prev) => ({ ...prev, autoScrollDir: "off" }));
+            return;
+          }
+          box.scrollTop += delta;
+        } else {
+          const maxWin = document.documentElement.scrollHeight - window.innerHeight;
+          if (window.scrollY + delta >= maxWin) {
+            window.scrollTo({ top: maxWin });
+            setScrollOptions((prev) => ({ ...prev, autoScrollDir: "off" }));
+            return;
+          }
+          window.scrollBy(0, delta);
+        }
+      } else if (scrollOptions.autoScrollDir === "horizontal" && box) {
+        const maxLeft = box.scrollWidth - box.clientWidth;
+        if (box.scrollLeft + delta >= maxLeft) {
+          box.scrollLeft = maxLeft;
+          setScrollOptions((prev) => ({ ...prev, autoScrollDir: "off" }));
+          return;
+        }
+        box.scrollLeft += delta;
+      }
+      rafId = requestAnimationFrame(step);
+    };
+
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [scrollOptions.autoScrollDir, scrollOptions.autoScrollSpeed, scrollOptions.mode, autoScrollPaused]);
+
+  const syncScrollFromTop = useCallback(() => {
+    if (syncingScrollRef.current === "main") return;
+    const topEl = topScrollRef.current;
+    const mainEl = tableScrollRef.current;
+    if (!topEl || !mainEl) return;
+    syncingScrollRef.current = "top";
+    mainEl.scrollLeft = topEl.scrollLeft;
+    requestAnimationFrame(() => {
+      if (syncingScrollRef.current === "top") syncingScrollRef.current = null;
+    });
+  }, []);
+
+  const syncScrollFromMain = useCallback(() => {
+    if (syncingScrollRef.current === "top") return;
+    const topEl = topScrollRef.current;
+    const mainEl = tableScrollRef.current;
+    if (!topEl || !mainEl) return;
+    syncingScrollRef.current = "main";
+    topEl.scrollLeft = mainEl.scrollLeft;
+    requestAnimationFrame(() => {
+      if (syncingScrollRef.current === "main") syncingScrollRef.current = null;
+    });
+  }, []);
+
+  const scrollTableHoriz = useCallback((deltaOrEdge: number | "start" | "end") => {
+    const el = tableScrollRef.current;
+    if (!el) return;
+    if (deltaOrEdge === "start") {
+      el.scrollTo({ left: 0, behavior: "smooth" });
+    } else if (deltaOrEdge === "end") {
+      el.scrollTo({ left: el.scrollWidth, behavior: "smooth" });
+    } else {
+      el.scrollBy({ left: deltaOrEdge, behavior: "smooth" });
+    }
+  }, []);
+
+  const scrollTableVert = useCallback((target: "top" | "bottom" | number) => {
+    const el = tableScrollRef.current;
+    if (scrollOptions.mode === "box" && el) {
+      if (target === "top") el.scrollTo({ top: 0, behavior: "smooth" });
+      else if (target === "bottom") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      else el.scrollBy({ top: target, behavior: "smooth" });
+      return;
+    }
+    if (target === "top") window.scrollTo({ top: 0, behavior: "smooth" });
+    else if (target === "bottom") window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
+    else window.scrollBy({ top: target, behavior: "smooth" });
+  }, [scrollOptions.mode]);
+
   const firstAvailableDate = monthDates.find((iso) => snapshotByDate.get(iso));
   const first = firstAvailableDate ? (snapshotByDate.get(firstAvailableDate) ?? undefined) : undefined;
 
@@ -2960,7 +3171,10 @@ function PanchangTablePageContent() {
         subtitleEn="Comprehensive monthly & annual almanac table with 20 columns, dynamic filtering & multi-format export"
       />
 
-      <main className="pg-page-shell">
+      <main
+        className="pg-page-shell"
+        style={scrollOptions.fitColumns ? { maxWidth: "100%", paddingInline: "0.5rem" } : undefined}
+      >
 
         <section className="glass-card" style={{ borderColor: "var(--pg-border)", maxWidth: "100%", width: "100%", margin: "0 auto", overflow: "visible", position: "relative", zIndex: 30 }}>
           {/* View Mode Toggle: నెలవారీ (Month Wise) vs సంవత్సరం మొత్తం (Whole Year) */}
@@ -3050,6 +3264,20 @@ function PanchangTablePageContent() {
             <button type="button" className="date-picker" onClick={openFilters} style={{ padding: "0.45rem 1rem" }}>
               {t("filters")}
             </button>
+            <button
+              type="button"
+              className="date-picker"
+              aria-expanded={scrollOptionsOpen}
+              onClick={() => setScrollOptionsOpen((v) => !v)}
+              style={{
+                padding: "0.45rem 1rem",
+                borderColor: scrollOptionsOpen ? "var(--accent-secondary)" : undefined,
+                background: scrollOptionsOpen ? "var(--accent-secondary-tint, rgba(124, 58, 237, 0.12))" : undefined,
+                fontWeight: scrollOptionsOpen ? 700 : 500,
+              }}
+            >
+              📜 {te ? "స్క్రోలింగ్ ఎంపికలు" : "Scrolling Options"}
+            </button>
             <DownloadMenu
               label={te ? "డౌన్‌లోడ్" : "Download"}
               getSections={getExportSections}
@@ -3058,6 +3286,232 @@ function PanchangTablePageContent() {
               title={`${displayedHeadingLines[0] || metaHeadingLines[0] || "పంచాంగం"} - ${monthLabel}`}
             />
           </div>
+
+          {scrollOptionsOpen ? (
+            <div
+              role="region"
+              aria-label={te ? "స్క్రోలింగ్ ఎంపికలు" : "Scrolling Options"}
+              style={{
+                marginTop: "0.9rem",
+                padding: "0.85rem 1rem",
+                borderRadius: "10px",
+                border: "1px solid var(--pg-border)",
+                background: "var(--pg-surface-3, rgba(255,255,255,0.04))",
+                display: "flex",
+                flexDirection: "column",
+                gap: "0.7rem",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
+                <strong style={{ fontSize: "0.88rem" }}>
+                  📜 {te ? "పట్టిక స్క్రోలింగ్ ఎంపికలు (Table Scrolling Options)" : "Table Scrolling Options"}
+                </strong>
+                <div style={{ display: "flex", gap: "0.4rem" }}>
+                  <button
+                    type="button"
+                    className="date-picker"
+                    onClick={() => setScrollOptions({ ...DEFAULT_SCROLL_OPTIONS })}
+                    style={{ padding: "0.25rem 0.65rem", fontSize: "0.75rem" }}
+                  >
+                    {te ? "డిఫాల్ట్" : "Reset"}
+                  </button>
+                  <button
+                    type="button"
+                    className="date-picker"
+                    onClick={() => setScrollOptionsOpen(false)}
+                    style={{ padding: "0.25rem 0.65rem", fontSize: "0.75rem" }}
+                  >
+                    {te ? "మూసివేయి" : "Close"}
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.85rem 1.25rem", alignItems: "center", fontSize: "0.78rem" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", flexWrap: "wrap" }}>
+                  <span style={{ opacity: 0.75, fontWeight: 600 }}>{te ? "నిలువు వరుసల అమరిక:" : "Column Layout:"}</span>
+                  <button
+                    type="button"
+                    className="date-picker"
+                    onClick={() => setScrollOptions((prev) => ({
+                      ...prev,
+                      fitColumns: true,
+                      autoScrollDir: prev.autoScrollDir === "horizontal" ? "vertical" : prev.autoScrollDir,
+                    }))}
+                    style={{
+                      padding: "0.25rem 0.6rem",
+                      fontSize: "0.76rem",
+                      fontWeight: scrollOptions.fitColumns ? 700 : 400,
+                      borderColor: scrollOptions.fitColumns ? "var(--accent-secondary)" : "var(--glass-border)",
+                      background: scrollOptions.fitColumns ? "var(--accent-secondary-tint, rgba(124, 58, 237, 0.14))" : undefined,
+                    }}
+                  >
+                    {te ? "అన్ని స్తంభాలు ఒకేసారి (Fit All Columns)" : "Fit All Columns (Vertical Only)"}
+                  </button>
+                  <button
+                    type="button"
+                    className="date-picker"
+                    onClick={() => setScrollOptions((prev) => ({ ...prev, fitColumns: false }))}
+                    style={{
+                      padding: "0.25rem 0.6rem",
+                      fontSize: "0.76rem",
+                      fontWeight: !scrollOptions.fitColumns ? 700 : 400,
+                      borderColor: !scrollOptions.fitColumns ? "var(--accent-secondary)" : "var(--glass-border)",
+                      background: !scrollOptions.fitColumns ? "var(--accent-secondary-tint, rgba(124, 58, 237, 0.14))" : undefined,
+                    }}
+                  >
+                    {te ? "విశాల పట్టిక (అడ్డు + నిలువు స్క్రోల్)" : "Wide Table (Horiz + Vert Scroll)"}
+                  </button>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", flexWrap: "wrap" }}>
+                  <span style={{ opacity: 0.75, fontWeight: 600 }}>{te ? "స్క్రోల్ విధానం:" : "Scroll Mode:"}</span>
+                  {(
+                    [
+                      { id: "box" as const, label: te ? "స్క్రోల్ బాక్స్ (Scroll Box)" : "Scroll Box" },
+                      { id: "page" as const, label: te ? "పూర్తి పేజీ స్క్రోల్ (Full Page)" : "Full Page Scroll" },
+                    ]
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className="date-picker"
+                      onClick={() => setScrollOptions((prev) => ({ ...prev, mode: opt.id }))}
+                      style={{
+                        padding: "0.25rem 0.6rem",
+                        fontSize: "0.76rem",
+                        fontWeight: scrollOptions.mode === opt.id ? 700 : 400,
+                        borderColor: scrollOptions.mode === opt.id ? "var(--accent-secondary)" : "var(--glass-border)",
+                        background: scrollOptions.mode === opt.id ? "var(--accent-secondary-tint, rgba(124, 58, 237, 0.14))" : undefined,
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {scrollOptions.mode === "box" ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", flexWrap: "wrap" }}>
+                    <span style={{ opacity: 0.75, fontWeight: 600 }}>{te ? "పట్టిక ఎత్తు:" : "Viewport Height:"}</span>
+                    {(
+                      [
+                        { id: "compact" as const, label: te ? "చిన్నది (52vh)" : "Compact (52vh)" },
+                        { id: "standard" as const, label: te ? "మధ్యస్థం (72vh)" : "Standard (72vh)" },
+                        { id: "tall" as const, label: te ? "పెద్దది (85vh)" : "Tall (85vh)" },
+                      ]
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className="date-picker"
+                        onClick={() => setScrollOptions((prev) => ({ ...prev, height: opt.id }))}
+                        style={{
+                          padding: "0.25rem 0.55rem",
+                          fontSize: "0.76rem",
+                          fontWeight: scrollOptions.height === opt.id ? 700 : 400,
+                          borderColor: scrollOptions.height === opt.id ? "var(--accent-secondary)" : "var(--glass-border)",
+                          background: scrollOptions.height === opt.id ? "var(--accent-secondary-tint, rgba(124, 58, 237, 0.14))" : undefined,
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+
+                {!scrollOptions.fitColumns ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", flexWrap: "wrap" }}>
+                    <span style={{ opacity: 0.75, fontWeight: 600 }}>{te ? "మొదటి నిలువు వరుసలు ఫ్రీజ్:" : "Freeze Columns:"}</span>
+                    {[0, 1, 2, 3, 4].map((cnt) => (
+                      <button
+                        key={cnt}
+                        type="button"
+                        className="date-picker"
+                        onClick={() => setScrollOptions((prev) => ({ ...prev, freezeColumns: cnt }))}
+                        style={{
+                          padding: "0.25rem 0.5rem",
+                          fontSize: "0.76rem",
+                          fontWeight: scrollOptions.freezeColumns === cnt ? 700 : 400,
+                          borderColor: scrollOptions.freezeColumns === cnt ? "var(--accent-secondary)" : "var(--glass-border)",
+                          background: scrollOptions.freezeColumns === cnt ? "var(--accent-secondary-tint, rgba(124, 58, 237, 0.14))" : undefined,
+                        }}
+                      >
+                        {cnt === 0 ? (te ? "లేవు" : "Off") : cnt}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={scrollOptions.stickyHeader}
+                    onChange={(e) => setScrollOptions((prev) => ({ ...prev, stickyHeader: e.target.checked }))}
+                  />
+                  <span>{te ? "శీర్షిక స్థిరంగా (Sticky Header)" : "Sticky Header"}</span>
+                </label>
+
+                {!scrollOptions.fitColumns ? (
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={scrollOptions.topScrollbar}
+                      onChange={(e) => setScrollOptions((prev) => ({ ...prev, topScrollbar: e.target.checked }))}
+                    />
+                    <span>{te ? "పైభాగ అడ్డు స్క్రోల్‌బార్" : "Top Horizontal Scrollbar"}</span>
+                  </label>
+                ) : null}
+
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={scrollOptions.showScrollControls}
+                    onChange={(e) => setScrollOptions((prev) => ({ ...prev, showScrollControls: e.target.checked }))}
+                  />
+                  <span>{te ? "త్వరిత స్క్రోల్ బటన్లు" : "Quick Scroll Bar"}</span>
+                </label>
+
+                <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", flexWrap: "wrap" }}>
+                  <span style={{ opacity: 0.75, fontWeight: 600 }}>{te ? "ఆటో-స్క్రోల్:" : "Auto-Scroll:"}</span>
+                  {(
+                    [
+                      { id: "off" as const, label: te ? "ఆఫ్" : "Off" },
+                      { id: "vertical" as const, label: te ? "కిందికి ↓" : "Down ↓" },
+                      ...(!scrollOptions.fitColumns ? [{ id: "horizontal" as const, label: te ? "కుడికి →" : "Right →" }] : []),
+                    ]
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className="date-picker"
+                      onClick={() => setScrollOptions((prev) => ({ ...prev, autoScrollDir: opt.id }))}
+                      style={{
+                        padding: "0.25rem 0.55rem",
+                        fontSize: "0.76rem",
+                        fontWeight: scrollOptions.autoScrollDir === opt.id ? 700 : 400,
+                        borderColor: scrollOptions.autoScrollDir === opt.id ? "var(--accent-secondary)" : "var(--glass-border)",
+                        background: scrollOptions.autoScrollDir === opt.id ? "var(--accent-secondary-tint, rgba(124, 58, 237, 0.14))" : undefined,
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                  {scrollOptions.autoScrollDir !== "off" ? (
+                    <select
+                      aria-label={te ? "ఆటో-స్క్రోల్ వేగం" : "Auto-Scroll Speed"}
+                      className="date-picker"
+                      value={scrollOptions.autoScrollSpeed}
+                      onChange={(e) => setScrollOptions((prev) => ({ ...prev, autoScrollSpeed: e.target.value as AutoScrollSpeed }))}
+                      style={{ padding: "0.22rem 0.45rem", fontSize: "0.75rem" }}
+                    >
+                      <option value="slow">{te ? "నెమ్మది" : "Slow"}</option>
+                      <option value="medium">{te ? "మధ్యస్థం" : "Medium"}</option>
+                      <option value="fast">{te ? "వేగం" : "Fast"}</option>
+                    </select>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          ) : null}
 
           <div
             style={{
@@ -4487,85 +4941,272 @@ function PanchangTablePageContent() {
         ) : null}
 
         {!error && monthDates.length > 0 ? (
-          <section className="glass-card" style={{ marginTop: "1rem", width: "100%", maxWidth: "100%", marginInline: "auto", overflowX: "auto", position: "relative", zIndex: 1 }}>
+          <section
+            className="glass-card"
+            style={{
+              marginTop: "1rem",
+              width: "100%",
+              maxWidth: "100%",
+              marginInline: "auto",
+              overflow: "visible",
+              position: "relative",
+              zIndex: 1,
+              ...(scrollOptions.fitColumns ? { padding: "0.75rem 0.65rem" } : {}),
+            }}
+          >
             <div className="pg-panchang-meta-heading" aria-label="Calendar headings">
               {displayedHeadingLines.map((line, index) => (
                 <div key={`meta-line-${index}`} className="pg-panchang-meta-line">{line}</div>
               ))}
             </div>
 
-            <table style={{ width: "max-content", minWidth: "100%", tableLayout: "auto", borderCollapse: "collapse", marginTop: "0.75rem" }}>
-              <thead>
-                <tr>
-                  {orderedColumnIndexes.map((columnIndex) => {
-                    const h = activeHeaders[columnIndex];
-                    const extra =
-                      columnIndex === 12 // గ్రహ సంచారం
-                        ? { minWidth: "320px" }
-                        : columnIndex === 4 // గ్ర.ప్ర
-                          ? { minWidth: "110px", maxWidth: "220px", whiteSpace: "pre-wrap" as const, wordBreak: "break-word" as const }
-                          : columnIndex === 15 // పండుగలు
-                            ? { minWidth: "140px" }
-                            : columnIndex === 11 // పాతాలు
-                              ? { minWidth: "160px" }
-                              : columnIndex === 10 // వర్జ్యం / అమృతం (Merged)
-                                ? { minWidth: "170px" }
-                                : (columnIndex >= 16 && columnIndex <= 19) // దుర్ముహూర్తం, రాహు, యమ, గుళిక
-                                  ? { minWidth: "110px" }
-                                  : undefined;
-                    return (
-                      <th
-                        key={h}
-                        style={{
-                          border: "1px solid var(--pg-border)",
-                          padding: "0.55rem",
-                          textAlign: "left",
-                          background: "var(--pg-surface-3)",
-                          fontSize: "0.8rem",
-                          ...extra,
-                        }}
-                      >
-                        {h}
-                      </th>
-                    );
-                  })}
-                </tr>
-              </thead>
-              <tbody>
-                {monthDates.map((queryDate, dayIdx) => {
-                  const data = snapshotByDate.get(queryDate);
-                  const prevDate = dayIdx > 0 ? monthDates[dayIdx - 1] : null;
-                  const prevData = prevDate ? snapshotByDate.get(prevDate) : null;
-                  const isMonthStart = Boolean(
-                    data && (
-                      dayIdx === 0 ||
-                      (prevData && prevData.masa && data.masa && prevData.masa !== data.masa) ||
-                      PLAVANGA_LUNAR_MONTHS.some((m) => m.anchor === queryDate && dayIdx > 0)
-                    )
-                  );
-                  const isPakshaStart = Boolean(
-                    data && !isMonthStart && prevData && prevData.paksha && data.paksha && prevData.paksha !== data.paksha
-                  );
+            {scrollOptions.showScrollControls ? (
+              <div
+                style={{
+                  marginTop: "0.75rem",
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "0.5rem",
+                  padding: "0.45rem 0.65rem",
+                  borderRadius: "8px",
+                  border: "1px solid var(--pg-border-soft)",
+                  background: "var(--pg-surface-3, rgba(255,255,255,0.03))",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "0.74rem", fontWeight: 700, opacity: 0.75, marginRight: "0.2rem" }}>
+                    {te ? "స్క్రోల్:" : "Scroll:"}
+                  </span>
+                  {!scrollOptions.fitColumns ? (
+                    <>
+                      <button type="button" className="date-picker" title={te ? "ఎడమ చివరకు" : "Scroll to Start"} onClick={() => scrollTableHoriz("start")} style={{ padding: "0.22rem 0.5rem", fontSize: "0.75rem" }}>
+                        ⏮
+                      </button>
+                      <button type="button" className="date-picker" title={te ? "ఎడమకు" : "Scroll Left"} onClick={() => scrollTableHoriz(-320)} style={{ padding: "0.22rem 0.55rem", fontSize: "0.75rem" }}>
+                        ◀ {te ? "ఎడమ" : "Left"}
+                      </button>
+                      <button type="button" className="date-picker" title={te ? "కుడికి" : "Scroll Right"} onClick={() => scrollTableHoriz(320)} style={{ padding: "0.22rem 0.55rem", fontSize: "0.75rem" }}>
+                        {te ? "కుడి" : "Right"} ▶
+                      </button>
+                      <button type="button" className="date-picker" title={te ? "కుడి చివరకు" : "Scroll to End"} onClick={() => scrollTableHoriz("end")} style={{ padding: "0.22rem 0.5rem", fontSize: "0.75rem" }}>
+                        ⏭
+                      </button>
+                      <span style={{ opacity: 0.3, marginInline: "0.15rem" }}>|</span>
+                    </>
+                  ) : null}
+                  <button type="button" className="date-picker" title={te ? "పైకి" : "Scroll to Top"} onClick={() => scrollTableVert("top")} style={{ padding: "0.22rem 0.55rem", fontSize: "0.75rem" }}>
+                    ▲ {te ? "పైకి" : "Top"}
+                  </button>
+                  <button type="button" className="date-picker" title={te ? "కిందికి" : "Scroll to Bottom"} onClick={() => scrollTableVert("bottom")} style={{ padding: "0.22rem 0.55rem", fontSize: "0.75rem" }}>
+                    ▼ {te ? "కిందికి" : "Bottom"}
+                  </button>
+                </div>
 
-                  if (!data) {
-                    return (
-                      <React.Fragment key={queryDate}>
-                        <tr key={queryDate} style={{ background: "rgba(248, 113, 113, 0.06)" }}>
-                          {orderedColumnIndexes.map((columnIndex) => (
-                            <td
-                              key={`${queryDate}-empty-${columnIndex}`}
-                              style={{
-                                border: "1px solid var(--pg-border-soft)",
-                                padding: "0.45rem",
-                              }}
-                            >
-                              {columnIndex === 2 ? formatEnglishDateCell(queryDate, cellFormats, te, 2) : columnIndex === 4 ? "డేటా లేదు" : "—"}
-                            </td>
-                          ))}
-                        </tr>
-                      </React.Fragment>
+                <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="date-picker"
+                    onClick={() => setScrollOptions((prev) => ({
+                      ...prev,
+                      fitColumns: !prev.fitColumns,
+                      autoScrollDir: prev.fitColumns && prev.autoScrollDir === "horizontal" ? "vertical" : prev.autoScrollDir,
+                    }))}
+                    style={{
+                      padding: "0.22rem 0.55rem",
+                      fontSize: "0.74rem",
+                      borderColor: scrollOptions.fitColumns ? "var(--accent-secondary)" : undefined,
+                      background: scrollOptions.fitColumns ? "var(--accent-secondary-tint, rgba(124, 58, 237, 0.14))" : undefined,
+                      fontWeight: scrollOptions.fitColumns ? 700 : 400,
+                    }}
+                    title={te ? "అన్ని స్తంభాలు ఒకేసారి vs విశాల పట్టిక" : "Toggle Fit All Columns vs Wide Table"}
+                  >
+                    {scrollOptions.fitColumns
+                      ? (te ? "↔ అన్ని స్తంభాలు (Fit Width)" : "↔ Fit All Columns")
+                      : (te ? "⇄ విశాల పట్టిక (Wide)" : "⇄ Wide Table")}
+                  </button>
+                  <button
+                    type="button"
+                    className="date-picker"
+                    onClick={() => setScrollOptions((prev) => ({ ...prev, mode: prev.mode === "box" ? "page" : "box" }))}
+                    style={{ padding: "0.22rem 0.55rem", fontSize: "0.74rem" }}
+                    title={te ? "స్క్రోల్ మోడ్ మార్చండి" : "Toggle Scroll Box vs Full Page"}
+                  >
+                    {scrollOptions.mode === "box"
+                      ? (te ? `📦 బాక్స్ (${SCROLL_HEIGHT_MAP[scrollOptions.height]})` : `📦 Box (${SCROLL_HEIGHT_MAP[scrollOptions.height]})`)
+                      : (te ? "📄 పూర్తి పేజీ" : "📄 Full Page")}
+                  </button>
+                  <button
+                    type="button"
+                    className="date-picker"
+                    onClick={() => setScrollOptions((prev) => ({
+                      ...prev,
+                      autoScrollDir: prev.autoScrollDir === "off" ? "vertical" : "off",
+                    }))}
+                    style={{
+                      padding: "0.22rem 0.55rem",
+                      fontSize: "0.74rem",
+                      borderColor: scrollOptions.autoScrollDir !== "off" ? "var(--accent-secondary)" : undefined,
+                      background: scrollOptions.autoScrollDir !== "off" ? "var(--accent-secondary-tint, rgba(124, 58, 237, 0.14))" : undefined,
+                      fontWeight: scrollOptions.autoScrollDir !== "off" ? 700 : 400,
+                    }}
+                  >
+                    {scrollOptions.autoScrollDir !== "off"
+                      ? (te ? "⏸ ఆటో-స్క్రోల్ ఆపు" : "⏸ Pause Auto")
+                      : (te ? "▶ ఆటో-స్క్రోల్" : "▶ Auto-Scroll")}
+                  </button>
+                  <button
+                    type="button"
+                    className="date-picker"
+                    onClick={() => setScrollOptionsOpen((v) => !v)}
+                    style={{ padding: "0.22rem 0.55rem", fontSize: "0.74rem" }}
+                  >
+                    ⚙️ {te ? "ఎంపికలు" : "Options"}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {!scrollOptions.fitColumns && scrollOptions.topScrollbar && tableScrollWidth > 0 ? (
+              <div
+                ref={topScrollRef}
+                onScroll={syncScrollFromTop}
+                aria-label={te ? "పై అడ్డు స్క్రోల్‌బార్" : "Top horizontal scrollbar"}
+                style={{
+                  marginTop: "0.5rem",
+                  overflowX: "auto",
+                  overflowY: "hidden",
+                  height: "14px",
+                  borderRadius: "4px",
+                  background: "var(--pg-surface-3, rgba(0,0,0,0.06))",
+                }}
+              >
+                <div style={{ width: `${tableScrollWidth}px`, height: "1px" }} />
+              </div>
+            ) : null}
+
+            <div
+              ref={tableScrollRef}
+              onScroll={syncScrollFromMain}
+              onMouseEnter={() => { if (scrollOptions.autoScrollDir !== "off") setAutoScrollPaused(true); }}
+              onMouseLeave={() => { if (scrollOptions.autoScrollDir !== "off") setAutoScrollPaused(false); }}
+              style={{
+                marginTop: "0.5rem",
+                overflowX: scrollOptions.fitColumns ? "hidden" : "auto",
+                overflowY: scrollOptions.mode === "box" ? "auto" : "visible",
+                maxHeight: scrollOptions.mode === "box" ? SCROLL_HEIGHT_MAP[scrollOptions.height] : undefined,
+                WebkitOverflowScrolling: "touch",
+                border: "1px solid var(--pg-border-soft)",
+                borderRadius: "8px",
+                position: "relative",
+              }}
+            >
+              <table
+                ref={tableElRef}
+                style={{
+                  width: scrollOptions.fitColumns ? "100%" : "max-content",
+                  minWidth: "100%",
+                  tableLayout: "auto",
+                  borderCollapse: "separate",
+                  borderSpacing: 0,
+                  ...(scrollOptions.fitColumns ? { fontSize: "clamp(9.5px, 0.72vw, 11.5px)", lineHeight: 1.25 } : {}),
+                }}
+              >
+                <thead>
+                  <tr>
+                    {orderedColumnIndexes.map((columnIndex, visiblePos) => {
+                      const h = activeHeaders[columnIndex];
+                      const isFrozen = !scrollOptions.fitColumns && visiblePos < scrollOptions.freezeColumns;
+                      const isLastFrozen = isFrozen && visiblePos === scrollOptions.freezeColumns - 1;
+                      const isStickyTop = scrollOptions.stickyHeader && scrollOptions.mode === "box";
+                      const extra = scrollOptions.fitColumns
+                        ? { whiteSpace: "normal" as const, overflowWrap: "anywhere" as const, wordBreak: "break-word" as const }
+                        : columnIndex === 12 // గ్రహ సంచారం
+                          ? { minWidth: "320px" }
+                          : columnIndex === 4 // గ్ర.ప్ర
+                            ? { minWidth: "110px", maxWidth: "220px", whiteSpace: "pre-wrap" as const, wordBreak: "break-word" as const }
+                            : columnIndex === 15 // పండుగలు
+                              ? { minWidth: "140px" }
+                              : columnIndex === 11 // పాతాలు
+                                ? { minWidth: "160px" }
+                                : columnIndex === 10 // వర్జ్యం / అమృతం (Merged)
+                                  ? { minWidth: "170px" }
+                                  : (columnIndex >= 16 && columnIndex <= 19) // దుర్ముహూర్తం, రాహు, యమ, గుళిక
+                                    ? { minWidth: "110px" }
+                                    : undefined;
+                      return (
+                        <th
+                          key={h}
+                          style={{
+                            borderRight: "1px solid var(--pg-border)",
+                            borderBottom: "1px solid var(--pg-border)",
+                            padding: scrollOptions.fitColumns ? "0.3rem 0.22rem" : "0.55rem",
+                            textAlign: "left",
+                            background: "var(--pg-surface-3)",
+                            fontSize: scrollOptions.fitColumns ? "0.95em" : "0.8rem",
+                            ...(isStickyTop || isFrozen ? { position: "sticky" as const } : {}),
+                            ...(isStickyTop ? { top: 0 } : {}),
+                            ...(isFrozen ? { left: `${frozenOffsets[visiblePos] ?? 0}px` } : {}),
+                            zIndex: isStickyTop && isFrozen ? 8 : isStickyTop ? 5 : isFrozen ? 4 : undefined,
+                            boxShadow: isLastFrozen ? "2px 0 6px rgba(0, 0, 0, 0.12)" : undefined,
+                            ...extra,
+                          }}
+                        >
+                          {h}
+                        </th>
+                      );
+                    })}
+                  </tr>
+                </thead>
+                <tbody>
+                  {monthDates.map((queryDate, dayIdx) => {
+                    const data = snapshotByDate.get(queryDate);
+                    const prevDate = dayIdx > 0 ? monthDates[dayIdx - 1] : null;
+                    const prevData = prevDate ? snapshotByDate.get(prevDate) : null;
+                    const isMonthStart = Boolean(
+                      data && (
+                        dayIdx === 0 ||
+                        (prevData && prevData.masa && data.masa && prevData.masa !== data.masa) ||
+                        PLAVANGA_LUNAR_MONTHS.some((m) => m.anchor === queryDate && dayIdx > 0)
+                      )
                     );
-                  }
+                    const isPakshaStart = Boolean(
+                      data && !isMonthStart && prevData && prevData.paksha && data.paksha && prevData.paksha !== data.paksha
+                    );
+
+                    if (!data) {
+                      return (
+                        <React.Fragment key={queryDate}>
+                          <tr key={queryDate} style={{ background: "rgba(248, 113, 113, 0.06)" }}>
+                            {orderedColumnIndexes.map((columnIndex, visiblePos) => {
+                              const isFrozen = !scrollOptions.fitColumns && visiblePos < scrollOptions.freezeColumns;
+                              const isLastFrozen = isFrozen && visiblePos === scrollOptions.freezeColumns - 1;
+                              return (
+                                <td
+                                  key={`${queryDate}-empty-${columnIndex}`}
+                                  style={{
+                                    borderRight: "1px solid var(--pg-border-soft)",
+                                    borderBottom: "1px solid var(--pg-border-soft)",
+                                    padding: scrollOptions.fitColumns ? "0.26rem 0.22rem" : "0.45rem",
+                                    ...(scrollOptions.fitColumns ? { whiteSpace: "normal" as const, overflowWrap: "anywhere" as const, wordBreak: "break-word" as const } : {}),
+                                    ...(isFrozen ? {
+                                      position: "sticky" as const,
+                                      left: `${frozenOffsets[visiblePos] ?? 0}px`,
+                                      zIndex: 2,
+                                      background: "var(--pg-surface)",
+                                      boxShadow: isLastFrozen ? "2px 0 6px rgba(0, 0, 0, 0.1)" : undefined,
+                                    } : {}),
+                                  }}
+                                >
+                                  {columnIndex === 2 ? formatEnglishDateCell(queryDate, cellFormats, te, 2) : columnIndex === 4 ? "డేటా లేదు" : "—"}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        </React.Fragment>
+                      );
+                    }
 
                   const cells: React.ReactNode[] = [
                     // 0: సూ.ఉ
@@ -4666,7 +5307,7 @@ function PanchangTablePageContent() {
                       return (
                         <div style={{ fontSize: "0.78rem", lineHeight: 1.45 }}>
                           <div style={{ marginBottom: "3px" }}>
-                            <span style={{ display: "inline-block", padding: "2px 7px", borderRadius: "4px", fontSize: "0.72rem", fontWeight: 700, color: "#ffffff", background: color, whiteSpace: "nowrap" }}>
+                            <span style={{ display: "inline-block", padding: "2px 7px", borderRadius: "4px", fontSize: "0.72rem", fontWeight: 700, color: "#ffffff", background: color, whiteSpace: scrollOptions.fitColumns ? "normal" : "nowrap" }}>
                               {name}
                             </span>
                           </div>
@@ -4712,7 +5353,7 @@ function PanchangTablePageContent() {
                                 borderRadius: "4px",
                                 fontSize: "0.72rem",
                                 fontWeight: 700,
-                                whiteSpace: "nowrap",
+                                whiteSpace: scrollOptions.fitColumns ? "normal" : "nowrap",
                               }}
                             >
                               🎉 {f.name}
@@ -4778,41 +5419,55 @@ function PanchangTablePageContent() {
                         </tr>
                       )}
                       <tr key={queryDate}>
-                        {orderedColumnIndexes.map((columnIndex) => (
-                          <td
-                            key={`${queryDate}-cell-${columnIndex}`}
-                            style={{
-                              border: "1px solid var(--pg-border-soft)",
-                              padding: "0.45rem",
-                              ...(columnIndex === 4
-                                ? { minWidth: "110px", maxWidth: "220px", whiteSpace: "pre-wrap" as const, wordBreak: "break-word" as const }
-                                : {}),
-                              ...(columnIndex === 10
-                                ? { minWidth: "170px" }
-                                : {}),
-                              ...(columnIndex === 11
-                                ? { minWidth: "160px" }
-                                : {}),
-                              ...(columnIndex === 12
-                                ? { minWidth: "320px", whiteSpace: "pre-wrap" as const, wordBreak: "break-word" as const }
-                                : {}),
-                              ...(columnIndex === 15
-                                ? { minWidth: "140px" }
-                                : {}),
-                              ...(columnIndex >= 16 && columnIndex <= 19
-                                ? { whiteSpace: "nowrap" as const }
-                                : {}),
-                            }}
-                          >
-                            {cells[columnIndex]}
-                          </td>
-                        ))}
+                        {orderedColumnIndexes.map((columnIndex, visiblePos) => {
+                          const isFrozen = !scrollOptions.fitColumns && visiblePos < scrollOptions.freezeColumns;
+                          const isLastFrozen = isFrozen && visiblePos === scrollOptions.freezeColumns - 1;
+                          return (
+                            <td
+                              key={`${queryDate}-cell-${columnIndex}`}
+                              style={{
+                                borderRight: "1px solid var(--pg-border-soft)",
+                                borderBottom: "1px solid var(--pg-border-soft)",
+                                padding: scrollOptions.fitColumns ? "0.26rem 0.22rem" : "0.45rem",
+                                ...(scrollOptions.fitColumns ? { whiteSpace: "normal" as const, overflowWrap: "anywhere" as const, wordBreak: "break-word" as const } : {}),
+                                ...(isFrozen ? {
+                                  position: "sticky" as const,
+                                  left: `${frozenOffsets[visiblePos] ?? 0}px`,
+                                  zIndex: 2,
+                                  background: "var(--pg-surface)",
+                                  boxShadow: isLastFrozen ? "2px 0 6px rgba(0, 0, 0, 0.1)" : undefined,
+                                } : {}),
+                                ...(!scrollOptions.fitColumns && columnIndex === 4
+                                  ? { minWidth: "110px", maxWidth: "220px", whiteSpace: "pre-wrap" as const, wordBreak: "break-word" as const }
+                                  : {}),
+                                ...(!scrollOptions.fitColumns && columnIndex === 10
+                                  ? { minWidth: "170px" }
+                                  : {}),
+                                ...(!scrollOptions.fitColumns && columnIndex === 11
+                                  ? { minWidth: "160px" }
+                                  : {}),
+                                ...(!scrollOptions.fitColumns && columnIndex === 12
+                                  ? { minWidth: "320px", whiteSpace: "pre-wrap" as const, wordBreak: "break-word" as const }
+                                  : {}),
+                                ...(!scrollOptions.fitColumns && columnIndex === 15
+                                  ? { minWidth: "140px" }
+                                  : {}),
+                                ...(!scrollOptions.fitColumns && columnIndex >= 16 && columnIndex <= 19
+                                  ? { whiteSpace: "nowrap" as const }
+                                  : {}),
+                              }}
+                            >
+                              {cells[columnIndex]}
+                            </td>
+                          );
+                        })}
                       </tr>
                     </React.Fragment>
                   );
                 })}
               </tbody>
             </table>
+          </div>
           </section>
         ) : null}
       </main>

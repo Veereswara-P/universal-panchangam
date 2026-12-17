@@ -19,6 +19,13 @@ import {
   type Bilingual, type Clock, type DayData, type Limb, type PataPhase, type Range, type TransitRow, type PanchangView,
 } from "@/lib/panchang-view";
 import { fetchDailyPanchang, clockToMinutes } from "@/lib/daily-panchang";
+import {
+  doesOwnWindowWrapNextSunrise,
+  doesWindowStraddleNextSunrise,
+  formatLimbPrimaryLabel,
+  limbDurationGhati,
+  partitionOwnEvents,
+} from "@/lib/limb-format";
 import { PANCHANG_API_BASE } from "@/lib/panchang-types";
 import { resolveFestivalsForDay } from "@/lib/resolve-festivals";
 import { FestivalCatalogView } from "./FestivalCatalogView";
@@ -172,6 +179,19 @@ export function PanchangApp() {
     return "check";
   });
   const [showCheckTimeline, setShowCheckTimeline] = useState(false);
+  const [eventOrderMode, setEventOrderMode] = useState<"chronological" | "grouped">(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const saved = localStorage.getItem("pg-event-order-mode");
+        if (saved === "grouped" || saved === "chronological") return saved;
+      } catch { /* ignore */ }
+    }
+    return "chronological";
+  });
+  const switchEventOrderMode = (next: "chronological" | "grouped") => {
+    setEventOrderMode(next);
+    try { localStorage.setItem("pg-event-order-mode", next); } catch { /* ignore */ }
+  };
   const switchDailyLayout = (next: "check" | "detailed") => {
     setDailyLayout(next);
     try { localStorage.setItem("pg-daily-layout", next); } catch { /* ignore */ }
@@ -415,12 +435,15 @@ export function PanchangApp() {
     };
     return `${toG(r.from, r.p)}–${toG(r.to, r.toP || r.p)}`;
   };
-  // Does a window straddle this day's sunrise? (start maps later on the ghaṭi axis)
+  // Does a window straddle this day's next sunrise?
   const winWraps = (r: Range): boolean => {
     if (!d) return false;
     const srM = clockToMinutes(d.sunrise.p, d.sunrise.t);
-    const gh = (min: number) => ((min - srM + 1440) % 1440) / 24;
-    return gh(clockToMinutes(r.p, r.from)) > gh(clockToMinutes(r.toP || r.p, r.to));
+    return doesOwnWindowWrapNextSunrise(
+      clockToMinutes(r.p, r.from),
+      clockToMinutes(r.toP || r.p, r.to),
+      srM,
+    );
   };
   // Ledger formatter for a day's OWN window: a straddling one shows the START "→"
   // (it runs to the vedic-day end); the śeṣam is shown on the NEXT day (see fmtWinPrev).
@@ -435,8 +458,18 @@ export function PanchangApp() {
     return { primary: fmtRange(r), secondary: rangeToGhati(r) };
   };
   // yesterday's straddling window → its śeṣam (remainder) belongs to today
-  const fmtWinPrev = (r: Range | null | undefined): { primary: string; secondary: string | null } | null => {
-    if (r == null || !d || r.from === "—" || !winWraps(r)) return null;
+  const fmtWinPrev = (
+    r: Range | null | undefined,
+    assumeShesha = false,
+  ): { primary: string; secondary: string | null } | null => {
+    if (r == null || !d || r.from === "—") return null;
+    const todaySrM = clockToMinutes(d.sunrise.p, d.sunrise.t);
+    const startM = clockToMinutes(r.p, r.from);
+    const endM = clockToMinutes(r.toP || r.p, r.to);
+    const wraps = prevDay
+      ? doesWindowStraddleNextSunrise(startM, endM, clockToMinutes(prevDay.sunrise.p, prevDay.sunrise.t), todaySrM)
+      : assumeShesha;
+    if (!wraps) return null;
     const toP = r.toP || r.p;
     const endClock = te ? `${toP} ${clk(r.to)}` : `${clk(r.to)} ${isPM(toP, r.to) ? "PM" : "AM"}`;
     const endG = (rangeToGhati(r) || "").split("–")[1] || "";
@@ -449,7 +482,7 @@ export function PanchangApp() {
   };
   const pair = (s: { ghati: string | null; clock: Clock | null; is_ahoratram?: boolean }) => {
     if (s.is_ahoratram) {
-      return { primary: te ? "పూర్తి" : "Full", secondary: null, pg: false, secPg: false };
+      return { primary: formatLimbPrimaryLabel({ primary: null, isAhoratram: true, te }), secondary: null, pg: false, secPg: false };
     }
     const g = s.ghati == null ? null : trad(s.ghati);
     const c = fmtC(s.clock);
@@ -457,8 +490,8 @@ export function PanchangApp() {
     // pg → the primary value is a ghaṭi (gets a "gh" tag); secPg → the secondary is a ghaṭi.
     if (unit === "clock") { primary = c || g; secondary = c ? g : null; pg = !c && !!g; secPg = !!c && !!g; }
     else { primary = g || c; secondary = g ? c : null; pg = !!g; secPg = false; }
-    // an open-ended aṅga (no end within the day) has no time → show a "continues" arrow
-    return { primary: primary || (te ? "పూర్తి" : "Full"), secondary: showSecondary ? secondary : null, pg, secPg };
+    // an open-ended aṅga (no end within the day) has no time → show just the name with no trailing label
+    return { primary: formatLimbPrimaryLabel({ primary, isAhoratram: false, te }), secondary: showSecondary ? secondary : null, pg, secPg };
   };
 
   // ── derived display values (real date via locale formatting) ──
@@ -613,10 +646,32 @@ export function PanchangApp() {
 
         {/* ═════ DAILY ═════ */}
         {screen === "daily" && d && b && view && (() => {
-          const rows = buildRows(d, L, te, pair, trad, fmtRange, dat, locOf, pickerDate, rangeToGhati, fmtWin, fmtWinPrev, prevDay, lang);
+          const rows = buildRows(d, L, te, pair, trad, fmtRange, dat, locOf, pickerDate, rangeToGhati, fmtWin, fmtWinPrev, prevDay, lang, eventOrderMode, unit, showSecondary, (v) => dig(v, "clock"));
           const angas = rows.filter((r) => r.tone === "anga");
           const periods = rows.filter((r) => r.tone !== "anga");
           const activeFests = resolveFestivalsForDay(dateIso, { masa: b.masa?.en || b.masa?.te, tithis: d.tithi, ugadi_date: (b as any).ugadi_date }, lang);
+          const eventOrderFilter = (
+            <div role="group" aria-label={te ? "వర్జ్యం అమృతం క్రమం" : "Varjyam Amritam order"} style={{ display: "inline-flex", alignItems: "center" }}>
+              <button
+                type="button"
+                aria-pressed={eventOrderMode === "chronological"}
+                onClick={() => switchEventOrderMode("chronological")}
+                style={{ ...seg(eventOrderMode === "chronological"), padding: "3px 8px", fontSize: "0.68rem", borderRadius: "4px 0 0 4px" }}
+                title={te ? "సమయ క్రమంలో (వర్జ్యం / అమృతం)" : "Chronological order (Varjyam / Amritam)"}
+              >
+                {te ? "కాలక్రమం" : "Chronological"}
+              </button>
+              <button
+                type="button"
+                aria-pressed={eventOrderMode === "grouped"}
+                onClick={() => switchEventOrderMode("grouped")}
+                style={{ ...seg(eventOrderMode === "grouped"), padding: "3px 8px", fontSize: "0.68rem", borderRadius: "0 4px 4px 0" }}
+                title={te ? "వేరు వేరు వరుసలలో" : "Grouped rows"}
+              >
+                {te ? "విడిగా" : "Grouped"}
+              </button>
+            </div>
+          );
 
           const renderRowCard = (r: Row, ri: number, compact: boolean) => {
             const bar = r.tone === "good" ? "#22c55e" : r.tone === "avoid" ? "#ef4444" : r.tone === "metric" ? "var(--pg-faint)" : "var(--pg-accent)";
@@ -781,8 +836,11 @@ export function PanchangApp() {
                 <div className="pg-verify-grid">
                   {/* Col 1: Limbs + Muhurthams */}
                   <div className="pg-verify-col">
-                    <div style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: ".1em", color: "var(--pg-accent)", fontWeight: 700 }}>
-                      {L.limbsTimingsHeading}
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                      <div style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: ".1em", color: "var(--pg-accent)", fontWeight: 700 }}>
+                        {L.limbsTimingsHeading}
+                      </div>
+                      {eventOrderFilter}
                     </div>
                     <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
                       {angas.map((r, ri) => renderRowCard(r, ri, true))}
@@ -895,7 +953,10 @@ export function PanchangApp() {
             <Timeline d={d} prevDay={prevDay} L={L} te={te} unit={unit} trad={trad} fmtC={fmtC} clockDig={(v) => dig(v, "clock")} locOf={locOf} ghatiNum={ghatiNum} isToday={isToday} />
 
             {/* ④ ledger — two grouped columns: aṅgas | periods & metrics */}
-            <SectionLabel>{L.details}</SectionLabel>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginTop: 22, marginBottom: 9 }}>
+              <div style={{ fontSize: "0.6875rem", textTransform: "uppercase", letterSpacing: ".14em", color: "var(--pg-accent)", fontWeight: 700 }}>{L.details}</div>
+              {eventOrderFilter}
+            </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(300px,100%),1fr))", gap: 8, alignItems: "start" }}>
               <div style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>{angas.map((r, ri) => renderRowCard(r, ri, false))}</div>
               <div style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>
@@ -971,7 +1032,9 @@ export function PanchangApp() {
             fontSize={fontSize} onFontSize={applyFontSize}
             lang={lang} onLang={applyLang} unit={unit} onUnit={applyUnit}
             numerals={numerals} onNumeral={setNumeralPref}
-            showSecondary={showSecondary} onShowSecondary={setShowSecondary} seg={seg}
+            showSecondary={showSecondary} onShowSecondary={setShowSecondary}
+            eventOrderMode={eventOrderMode} onEventOrderMode={switchEventOrderMode}
+            seg={seg}
           />
         )}
       </main>
@@ -1025,18 +1088,23 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 /* ───────── ledger rows builder ───────── */
 type RowTone = "anga" | "good" | "avoid" | "metric";
 type Row = { label: string; tone: RowTone; items: { name: string | null; sub: string | null; primary: string | null; secondary: string | null; pg: boolean; secPg?: boolean }[] };
+
 function buildRows(
   d: DayData, L: Labels, te: boolean,
-  pair: (s: { ghati: string | null; clock: Clock | null }) => { primary: string; secondary: string | null; pg: boolean },
+  pair: (s: { ghati: string | null; clock: Clock | null; is_ahoratram?: boolean }) => { primary: string; secondary: string | null; pg: boolean },
   trad: (s: string | number) => string, fmtRange: (r: Range | null) => string | null,
   dat: (s: string | number) => string, locOf: (o: Bilingual) => string, dateStr: string,
   rangeToGhati: (r: Range | null) => string | null,
   fmtWin: (r: Range | null) => { primary: string | null; secondary: string | null },
-  fmtWinPrev: (r: Range | null | undefined) => { primary: string; secondary: string | null } | null,
+  fmtWinPrev: (r: Range | null | undefined, assumeShesha?: boolean) => { primary: string; secondary: string | null } | null,
   prevDay: DayData | null,
   lang: Lang,
+  eventOrderMode: "chronological" | "grouped",
+  unit: Unit,
+  showSecondary: boolean,
+  clockDig: (v: string | number) => string,
 ): Row[] {
-  const limb = (x: Limb, sub: string | null) => ({ name: locOf(x), sub, ...pair(x) });
+  const limb = (x: Limb, sub: string | null, durGhati: string | null) => ({ name: locOf(x), sub, ...pair({ ...x, ghati: durGhati }) });
   type It = { name: string | null; sub: string | null; primary: string | null; secondary: string | null; pg: boolean; secPg?: boolean };
   const it = (primary: string | null, secondary: string | null): It => ({ name: null, sub: null, primary, secondary, pg: false, secPg: true });
   // each window row: yesterday's śeṣam (if it crosses into today) then today's own; all durmuhūrtas share the row
@@ -1046,18 +1114,124 @@ function buildRows(
     own.forEach((r) => { const w = fmtWin(r); if (w.primary && w.primary !== "—") items.push(it(w.primary, w.secondary)); });
     return items.length ? items : [{ name: null, sub: null, primary: "—", secondary: null, pg: false }];
   };
+  const ownAmrita = d.amritaList ?? (d.amrita.from !== "—" ? [d.amrita] : []);
+  const ownVarjyam = d.varjyamList ?? (d.varjyam.from !== "—" ? [d.varjyam] : []);
+  const prevAmrita = prevDay ? (prevDay.amritaList ?? [prevDay.amrita]) : undefined;
+  const prevVarjyam = prevDay ? (prevDay.varjyamList ?? [prevDay.varjyam]) : undefined;
+
+  const varjAmrRows: Row[] = (() => {
+    if (eventOrderMode === "grouped") {
+      return [
+        { label: L.amrita, tone: "good", items: winItems(ownAmrita, prevAmrita) },
+        { label: L.varjyam, tone: "avoid", items: winItems(ownVarjyam, prevVarjyam) },
+      ];
+    }
+    // Chronological mode: render yesterday's straddling śeṣam first, then today's Varjyam/Amrita
+    // windows in strict Vedic-day sequence (e.g. Varjyam 1 -> Amritam 1 -> Varjyam 2).
+    const rows: Row[] = [];
+    const srMin = clockToMinutes(d.sunrise.p, d.sunrise.t);
+    const toEventRange = (startTime: string, endTime: string): Range => {
+      const toClk = (raw: string): Clock => {
+        const m = String(raw ?? "").match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
+        if (!m) return { p: "", t: "—" };
+        let h = parseInt(m[1], 10);
+        const mins = parseInt(m[2], 10);
+        const ap = m[3]?.toUpperCase();
+        if (ap === "PM" && h < 12) h += 12;
+        else if (ap === "AM" && h === 12) h = 0;
+        h = ((h % 24) + 24) % 24;
+        const total = h * 60 + mins;
+        const h12 = h % 12 === 0 ? 12 : h % 12;
+        const p =
+          total >= 240 && total < srMin ? "తె" :
+          total >= srMin && total < 540 ? "ఉ" :
+          total >= 540 && total < 960 ? "ప" :
+          total >= 960 && total < 1140 ? "సా" : "రా";
+        return { p, t: `${h12}.${String(mins).padStart(2, "0")}` };
+      };
+      const cf = toClk(startTime);
+      const ct = toClk(endTime);
+      return { p: cf.p, from: cf.t, to: ct.t, toP: ct.p || cf.p };
+    };
+    (prevAmrita ?? []).forEach((r) => {
+      const p = fmtWinPrev(r);
+      if (p) rows.push({ label: L.amrita, tone: "good", items: [it(p.primary, p.secondary)] });
+    });
+    (prevVarjyam ?? []).forEach((r) => {
+      const p = fmtWinPrev(r);
+      if (p) rows.push({ label: L.varjyam, tone: "avoid", items: [it(p.primary, p.secondary)] });
+    });
+    const { ownEvents: evs, sheshaEvents } = partitionOwnEvents(d.events ?? []);
+    // If prevDay isn't loaded yet, fall back to any isShesha event on today's feed
+    if (!prevDay) {
+      sheshaEvents.forEach((ev) => {
+        const p = fmtWinPrev(toEventRange(ev.startTime, ev.endTime), true);
+        if (p) {
+          const isAmr = ev.type === "amrita";
+          rows.push({ label: isAmr ? L.amrita : L.varjyam, tone: isAmr ? "good" : "avoid", items: [it(p.primary, p.secondary)] });
+        }
+      });
+    }
+    let hasAmrita = rows.some((r) => r.label === L.amrita);
+    let hasVarjyam = rows.some((r) => r.label === L.varjyam);
+    if (evs.length > 0) {
+      evs.forEach((ev) => {
+        const rng = toEventRange(ev.startTime, ev.endTime);
+        const w = fmtWin(rng);
+        if (!w.primary || w.primary === "—") return;
+        const isAmr = ev.type === "amrita";
+        if (isAmr) hasAmrita = true;
+        else hasVarjyam = true;
+        rows.push({
+          label: isAmr ? L.amrita : L.varjyam,
+          tone: isAmr ? "good" : "avoid",
+          items: [it(w.primary, w.secondary)],
+        });
+      });
+    } else {
+      ownVarjyam.forEach((r) => {
+        const w = fmtWin(r);
+        if (w.primary && w.primary !== "—") {
+          hasVarjyam = true;
+          rows.push({ label: L.varjyam, tone: "avoid", items: [it(w.primary, w.secondary)] });
+        }
+      });
+      ownAmrita.forEach((r) => {
+        const w = fmtWin(r);
+        if (w.primary && w.primary !== "—") {
+          hasAmrita = true;
+          rows.push({ label: L.amrita, tone: "good", items: [it(w.primary, w.secondary)] });
+        }
+      });
+    }
+    if (!hasAmrita) rows.push({ label: L.amrita, tone: "good", items: [{ name: null, sub: null, primary: "—", secondary: null, pg: false }] });
+    if (!hasVarjyam) rows.push({ label: L.varjyam, tone: "avoid", items: [{ name: null, sub: null, primary: "—", secondary: null, pg: false }] });
+    return rows;
+  })();
+
   return [
     // Column 1 — the five aṅgas (vara first); the weekday row also carries the Gregorian date
     { label: L.weekday, tone: "anga", items: [{ name: lang === "en" ? d.weekdayEn : d.weekdayTe, sub: dateStr, primary: null, secondary: null, pg: false }] },
-    { label: L.tithi, tone: "anga", items: d.tithi.map((x) => limb(x, null)) },
-    { label: L.nakshatra, tone: "anga", items: d.nakshatra.map((x) => limb(x, x.pada ? `${L.pada} ${dat(x.pada)}` : null)) },
-    { label: L.yoga, tone: "anga", items: d.yoga.map((x) => limb(x, null)) },
-    { label: L.karana, tone: "anga", items: d.karana.map((x) => limb(x, null)) },
-    // Column 2 — periods & day metrics (start "→" today, śeṣam of yesterday's straddling window)
-    { label: L.amrita, tone: "good", items: winItems([d.amrita], prevDay ? [prevDay.amrita] : undefined) },
-    { label: L.varjyam, tone: "avoid", items: winItems([d.varjyam], prevDay ? [prevDay.varjyam] : undefined) },
-    { label: L.durmuhurtam, tone: "avoid", items: winItems(d.durmuhurtam, prevDay?.durmuhurtam) },
-    { label: L.dina, tone: "metric", items: [{ name: null, sub: null, primary: trad(d.dinaPramanam), secondary: null, pg: true }] },
+    { label: L.tithi, tone: "anga", items: d.tithi.map((x, i) => limb(x, null, limbDurationGhati(d.tithi, i))) },
+    { label: L.nakshatra, tone: "anga", items: d.nakshatra.map((x, i) => limb(x, x.pada ? `${L.pada} ${dat(x.pada)}` : null, limbDurationGhati(d.nakshatra, i))) },
+    { label: L.yoga, tone: "anga", items: d.yoga.map((x, i) => limb(x, null, limbDurationGhati(d.yoga, i))) },
+    { label: L.karana, tone: "anga", items: d.karana.map((x, i) => limb(x, null, limbDurationGhati(d.karana, i))) },
+    // Column 2 — periods & day metrics (chronological or grouped Varjyam/Amritam + Durmuhurtam)
+    ...varjAmrRows,
+    { label: L.durmuhurtam, tone: "avoid", items: winItems(d.durmuhurtam, undefined) },
+    {
+      label: L.dina,
+      tone: "metric",
+      items: [(() => {
+        const gVal = trad(d.dinaPramanam);
+        const hVal = d.dinaHours ? `${clockDig(d.dinaHours)} hrs` : null;
+        if (!hVal) return { name: null, sub: null, primary: gVal, secondary: null, pg: true };
+        if (unit === "clock") {
+          return { name: null, sub: null, primary: hVal, secondary: showSecondary ? gVal : null, pg: false, secPg: true };
+        }
+        return { name: null, sub: null, primary: gVal, secondary: showSecondary ? hVal : null, pg: true, secPg: false };
+      })()],
+    },
     { label: L.ravi, tone: "metric", items: [{ name: null, sub: null, primary: trad(d.raviBhukti), secondary: null, pg: false }] },
   ];
 }
@@ -1121,15 +1295,18 @@ function Timeline({ d, prevDay, L, te, unit, trad, fmtC, clockDig, locOf, ghatiN
   // the śeṣam (remainder) sunrise → end. So an "own" wrap renders the start tail here,
   // and yesterday's ("prev") wrap renders the śeṣam head here.
   type WinSeg = { left: string; width: string; mode: "normal" | "cont" | "sesam"; range: Range };
+  const prevSrMin = prevDay ? clockToMinutes(prevDay.sunrise.p, prevDay.sunrise.t) : srMin;
   const segOf = (r: Range | null | undefined, role: "own" | "prev"): WinSeg | null => {
     if (!r || r.from === "—") return null;
-    const startG = ghatiOf(clock24(r.p, r.from));
-    const endG = ghatiOf(clock24(r.toP || r.p, r.to));
-    const wraps = startG > endG;
+    const startM = clock24(r.p, r.from);
+    const endM = clock24(r.toP || r.p, r.to);
+    const startG = ghatiOf(startM);
+    const endG = ghatiOf(endM);
     if (role === "prev") {
-      if (!wraps) return null;    // yesterday's window that doesn't reach today
+      if (!prevDay || !doesWindowStraddleNextSunrise(startM, endM, prevSrMin, srMin)) return null;
       return { left: "0%", width: `${Math.max((endG / totalGhati) * 100, 0.8)}%`, mode: "sesam", range: r };
     }
+    const wraps = doesOwnWindowWrapNextSunrise(startM, endM, srMin);
     if (wraps) return { left: `${(startG / totalGhati) * 100}%`, width: `${Math.max(((totalGhati - startG) / totalGhati) * 100, 0.8)}%`, mode: "cont", range: r };
     return { left: `${(startG / totalGhati) * 100}%`, width: `${Math.max(((endG - startG) / totalGhati) * 100, 0.8)}%`, mode: "normal", range: r };
   };
@@ -1147,10 +1324,14 @@ function Timeline({ d, prevDay, L, te, unit, trad, fmtC, clockDig, locOf, ghatiN
   };
   // one row each; durmuhūrta row holds ALL durmuhūrtas (Thursday has two).
   // yesterday's straddling window contributes its śeṣam (head) at the left.
+  const ownAmritaTl = d.amritaList ?? (d.amrita.from !== "—" ? [d.amrita] : []);
+  const ownVarjyamTl = d.varjyamList ?? (d.varjyam.from !== "—" ? [d.varjyam] : []);
+  const prevAmritaTl = prevDay ? (prevDay.amritaList ?? [prevDay.amrita]) : [];
+  const prevVarjyamTl = prevDay ? (prevDay.varjyamList ?? [prevDay.varjyam]) : [];
   const windowRows = [
-    { id: "amrita", label: L.amrita, color: "rgba(34,197,94,0.85)", segs: [segOf(prevDay?.amrita, "prev"), segOf(d.amrita, "own")].filter(Boolean) as WinSeg[] },
-    { id: "varjyam", label: L.varjyam, color: "rgba(239,68,68,0.82)", segs: [segOf(prevDay?.varjyam, "prev"), segOf(d.varjyam, "own")].filter(Boolean) as WinSeg[] },
-    { id: "durmuhurtam", label: L.durmuhurtam, color: "rgba(245,158,11,0.85)", segs: [...(prevDay?.durmuhurtam ?? []).map((r) => segOf(r, "prev")), ...d.durmuhurtam.map((r) => segOf(r, "own"))].filter(Boolean) as WinSeg[] },
+    { id: "amrita", label: L.amrita, color: "rgba(34,197,94,0.85)", segs: [...prevAmritaTl.map((r) => segOf(r, "prev")), ...ownAmritaTl.map((r) => segOf(r, "own"))].filter(Boolean) as WinSeg[] },
+    { id: "varjyam", label: L.varjyam, color: "rgba(239,68,68,0.82)", segs: [...prevVarjyamTl.map((r) => segOf(r, "prev")), ...ownVarjyamTl.map((r) => segOf(r, "own"))].filter(Boolean) as WinSeg[] },
+    { id: "durmuhurtam", label: L.durmuhurtam, color: "rgba(245,158,11,0.85)", segs: d.durmuhurtam.map((r) => segOf(r, "own")).filter(Boolean) as WinSeg[] },
   ];
   // Pāta band: sparśa → mokṣa span with a madhya (krānti-sāmya) tick, on the same axis.
   const pataBand = d.pata ? (() => {
@@ -1826,13 +2007,15 @@ function CalendarScreen({ L, te, locName, dateIso, todayIso, dat, location, onPi
 }
 
 /* ───────── settings ───────── */
-function SettingsScreen({ L, theme, onTheme, font, onFont, fontSize = "normal", onFontSize, lang, onLang, unit, onUnit, numerals, onNumeral, showSecondary, onShowSecondary, seg }: {
+function SettingsScreen({ L, theme, onTheme, font, onFont, fontSize = "normal", onFontSize, lang, onLang, unit, onUnit, numerals, onNumeral, showSecondary, onShowSecondary, eventOrderMode, onEventOrderMode, seg }: {
   L: Labels; theme: Theme; onTheme: (t: Theme) => void;
   font: Font; onFont: (f: Font) => void;
   fontSize?: FontSizeScale; onFontSize?: (s: FontSizeScale) => void;
   lang: Lang; onLang: (l: Lang) => void; unit: Unit; onUnit: (u: Unit) => void;
   numerals: NumeralMap; onNumeral: (section: NumeralSection, n: Numerals) => void;
-  showSecondary: boolean; onShowSecondary: (b: boolean) => void; seg: (a: boolean) => React.CSSProperties;
+  showSecondary: boolean; onShowSecondary: (b: boolean) => void;
+  eventOrderMode: "chronological" | "grouped"; onEventOrderMode: (m: "chronological" | "grouped") => void;
+  seg: (a: boolean) => React.CSSProperties;
 }) {
   const t = useTranslations("App");
   const isTe = lang === "te" || lang === "te-en";
@@ -1973,6 +2156,17 @@ function SettingsScreen({ L, theme, onTheme, font, onFont, fontSize = "normal", 
           <div style={{ display: "flex" }}>
             <button onClick={() => onShowSecondary(true)} style={seg(showSecondary)}>{L.on}</button>
             <button onClick={() => onShowSecondary(false)} style={seg(!showSecondary)}>{L.off}</button>
+          </div>
+        </div>
+        <div style={rowStyle}>
+          <span style={rowLbl}>{isTe ? "వర్జ్యం / అమృతం క్రమం" : "Varjyam / Amritam Order"}</span>
+          <div style={{ display: "flex" }}>
+            <button onClick={() => onEventOrderMode("chronological")} style={seg(eventOrderMode === "chronological")}>
+              {isTe ? "కాలక్రమానుసారం" : "Chronological"}
+            </button>
+            <button onClick={() => onEventOrderMode("grouped")} style={seg(eventOrderMode === "grouped")}>
+              {isTe ? "విడివిడి వరుసలు" : "Grouped Rows"}
+            </button>
           </div>
         </div>
       </div>

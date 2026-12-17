@@ -25,10 +25,11 @@ export interface Flag { en: string; te: string; kind: "warn" | "note" }
 export interface DayData {
   weekdayEn: string; weekdayTe: string;
   sunrise: Clock; sunset: Clock;
-  dinaPramanam: string; raviBhukti: string;
+  dinaPramanam: string; dinaHours?: string; raviBhukti: string;
   ahoratra: string;   // total ghaṭi sunrise→next sunrise (≈60, varies day to day)
   tithi: Limb[]; nakshatra: Limb[]; yoga: Limb[]; karana: Limb[];
   varjyam: Range; amrita: Range; durmuhurtam: Range[];
+  varjyamList?: Range[]; amritaList?: Range[];
   events?: PanchangaEvent[];
   graha: Graha[]; pata: Pata | null; flags: Flag[];
 }

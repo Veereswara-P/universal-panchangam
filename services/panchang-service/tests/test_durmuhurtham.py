@@ -15,7 +15,7 @@ from core.calculations.durmuhurtham import (
     calculate_durmuhurtham_details,
     get_durmuhurtham_rules,
 )
-from core.calculations.karana import interpolate_karana_hour
+from core.calculations.karana import compute_savana_karanas, interpolate_karana_hour
 from core.calculations.sunrise_sunset import calculate_sunrise_sunset
 
 
@@ -771,6 +771,31 @@ def test_karana_interpolation_360_wraparound() -> None:
     assert interpolate_karana_hour(354.0, 350.0, 362.0) == pytest.approx(8.0)
     # Already-passed target 354° when today=356° stays negative (-4h), never wraps +360° to 716h
     assert interpolate_karana_hour(354.0, 356.0, 368.0) == pytest.approx(-4.0)
+
+
+def test_savana_karanas_ist_timezone_and_morning_boundary() -> None:
+    """Verify 00:00 UT elongations are shifted to local IST (+5.5h) and windowed by sunrise."""
+    # Real 97AYSM elongations around Apr 6-9, 2027 (JD .5 = 00:00 UT = 05:30 IST):
+    # Apr 7: Kimstughna ends ~16:56-17:00 IST, Bava ends ~04:30 AM IST next day.
+    elong_apr7 = {-2: 335.0, -1: 347.8993, 0: 0.0658, 1: 12.5226, 2: 25.2288, 3: 38.1290}
+    res_apr7 = compute_savana_karanas(elong_apr7, sunrise_h=5.88, next_sunrise_h=5.88, tz_offset_hours=5.5)
+    assert [r["name"] for r in res_apr7] == ["Kimstughna", "Bava"]
+    assert res_apr7[0]["end_h"] == pytest.approx(17.0, abs=0.1)
+    assert res_apr7[1]["end_h"] == pytest.approx(28.5, abs=0.1)
+
+    # Apr 12-14: 00:00 UT = 05:30 IST; Gara ends ~06:34 AM IST on Apr 13 (NOT Apr 12).
+    elong_apr13 = {-2: 51.1627, -1: 64.2744, 0: 77.4197, 1: 90.5676, 2: 103.65}
+    res_apr13 = compute_savana_karanas(elong_apr13, sunrise_h=5.82, next_sunrise_h=5.80, tz_offset_hours=5.5)
+    assert [r["name"] for r in res_apr13] == ["Gara", "Vanija", "Vishti"]
+    assert res_apr13[0]["end_h"] == pytest.approx(6.57, abs=0.05)
+
+    # Negative UTC offset (e.g. UTC-4 New York): Sāvana day [6:00, 30:00) local = [10:00, 34:00) UT,
+    # so it spans across seg 0->1 and seg 1->2 cleanly.
+    elong_nyc = {-1: 348.0, 0: 0.0, 1: 12.0, 2: 24.0, 3: 36.0}
+    res_nyc = compute_savana_karanas(elong_nyc, sunrise_h=6.0, next_sunrise_h=6.0, tz_offset_hours=-4.0)
+    assert [r["name"] for r in res_nyc] == ["Kimstughna", "Bava"]
+    assert res_nyc[0]["end_h"] == pytest.approx(8.0, abs=0.05)
+    assert res_nyc[1]["end_h"] == pytest.approx(20.0, abs=0.05)
 
 
 def test_main_type_hints_and_location_context_tz_format() -> None:

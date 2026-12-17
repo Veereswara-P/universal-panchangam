@@ -11,6 +11,7 @@
    left empty rather than faked.
    ───────────────────────────────────────────────────────────── */
 import { PANCHANG_API_BASE, type PanchangData, type PlanetSunriseRow, type AuspiciousPeriod } from "./panchang-types";
+import { formatHoursHHMM } from "./limb-format";
 import { dailyPanchangSearchParams, type ResolvedPanchangLocation } from "./location-presets";
 import { extractPanchangaEvents } from "./panchanga-events";
 import type {
@@ -304,8 +305,9 @@ export function panchangDataToView(data: PanchangData, input: PanchangInput, dn:
   };
   const hasStructuredEvents = Array.isArray(data.panchanga_events) || Array.isArray(data.events);
   const structuredEvents = hasStructuredEvents ? extractPanchangaEvents(data) : [];
-  const peVarj = structuredEvents.find((e) => e.type === "varjyam");
-  const peAmr = structuredEvents.find((e) => e.type === "amrita");
+  const ownStructuredEvents = structuredEvents.filter((e) => !e.isShesha);
+  const peVarj = ownStructuredEvents.find((e) => e.type === "varjyam");
+  const peAmr = ownStructuredEvents.find((e) => e.type === "amrita");
 
   const varjCandidates = ausps.flatMap((a) => [
     ...(a.extra_varjyam_windows ?? []).map((w) => ({ str: w.varjyam, startH: w.start_h, dur: a.varjyam_duration_hours ?? 1.6 })),
@@ -318,11 +320,24 @@ export function panchangDataToView(data: PanchangData, input: PanchangInput, dn:
   const amrita = hasStructuredEvents
     ? (peAmr ? toRange(`${peAmr.startTime} to ${peAmr.endTime}`) : OMIT)
     : pickWin((a) => a.amrita, (a) => a.amrita_start_h, 1.5);
+  const varjyamList: Range[] = hasStructuredEvents
+    ? ownStructuredEvents.filter((e) => e.type === "varjyam").map((e) => toRange(`${e.startTime} to ${e.endTime}`))
+    : (varjyam.from !== "—" ? [varjyam] : []);
+  const amritaList: Range[] = hasStructuredEvents
+    ? ownStructuredEvents.filter((e) => e.type === "amrita").map((e) => toRange(`${e.startTime} to ${e.endTime}`))
+    : (amrita.from !== "—" ? [amrita] : []);
   // Thursdays (and several vāras) have MORE THAN ONE durmuhūrta — keep them all.
   const durmuhurtam = (data.durmuhurthams ?? []).map(toRange);
 
   // ── day metrics ──
   const dinaGhatis = typeof data.dina_pramanam === "object" && data.dina_pramanam ? ghStr(data.dina_pramanam.ghatis) : String(data.dina_pramanam ?? "");
+  const dinaHoursNum = typeof data.dina_pramanam === "object" && data.dina_pramanam
+    ? data.dina_pramanam.hours
+    : (() => {
+        const m = String(data.dina_pramanam ?? "").match(/([\d.]+)\s*hours/);
+        return m ? parseFloat(m[1]!) : undefined;
+      })();
+  const dinaHours = formatHoursHHMM(dinaHoursNum);
   // total sunrise→next-sunrise span (ahorātra) from the vedic-day timestamps when present
   let ahoratra = "60.00";
   const vd = data.planetary_transits?.vedic_day;
@@ -360,10 +375,11 @@ export function panchangDataToView(data: PanchangData, input: PanchangInput, dn:
     weekdayEn: data.vara, weekdayTe: dn("vara", data.vara) || data.vara,
     sunrise: clockOf(data.sunrise, srMin) ?? { p: "ఉ", t: "—" },
     sunset: clockOf(data.sunset, srMin) ?? { p: "సా", t: "—" },
-    dinaPramanam: dinaGhatis, raviBhukti: data.ravi_bhukti ?? "—", ahoratra,
+    dinaPramanam: dinaGhatis, dinaHours, raviBhukti: data.ravi_bhukti ?? "—", ahoratra,
     tithi, nakshatra, yoga, karana,
     varjyam, amrita, durmuhurtam,
-    events: extractPanchangaEvents(data),
+    varjyamList, amritaList,
+    events: structuredEvents.length ? structuredEvents : extractPanchangaEvents(data),
     graha, pata: buildDayPata(pataEvents, input.date, srMin), flags,
   };
 

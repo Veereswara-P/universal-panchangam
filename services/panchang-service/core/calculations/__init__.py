@@ -30,7 +30,12 @@ from .tithi               import (
     sunrise_tithi_from_daily_elongations,
     tithi_number_from_elongation,
 )
-from .karana              import compute_karanas_from_tithi, get_karana_timing, interpolate_karana_hour
+from .karana              import (
+    compute_karanas_from_tithi,
+    compute_savana_karanas,
+    get_karana_timing,
+    interpolate_karana_hour,
+)
 from .nakshatra           import get_nakshatra_name, get_nakshatra_pada, NAKSHATRA_NAMES
 from .yoga                import get_yoga_name, YOGA_NAMES
 from .varjyam             import calculate_varjyam_amrita, calculate_all_day_varjyam_amrita, build_panchanga_events
@@ -102,7 +107,7 @@ __all__ = [
     "TithiLocation", "TithiResult",
     "calculate_tithi_at_sunrise", "tithi_number_from_elongation",
     "sunrise_tithi_from_daily_elongations",
-    "compute_karanas_from_tithi", "get_karana_timing", "interpolate_karana_hour",
+    "compute_karanas_from_tithi", "compute_savana_karanas", "get_karana_timing", "interpolate_karana_hour",
     "get_nakshatra_name", "get_nakshatra_pada", "NAKSHATRA_NAMES",
     "get_yoga_name", "YOGA_NAMES",
     # Auspicious periods
